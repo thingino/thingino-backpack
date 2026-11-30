@@ -953,12 +953,13 @@ function termOpen() {
   termCols();
   const t = T;
   const host = info.console_host || location.host;
-  const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + host + '/api/console?uart=' + t.i);
+  const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + host + '/api/console' + (t.i ? '/' + t.i : ''));
   ws.binaryType = 'arraybuffer';
   t.dec = new TextDecoder();
   t.ws = ws;
   const name = U.uarts[t.i] ? U.uarts[t.i].name : 'camera';
-  ws.onopen = () => termOn(t, () => { if (t === T) termState(true); termNote('connected to ' + name); t.el.focus(); });
+  // The unit opens the console on the first frame it gets, so one goes out at once.
+  ws.onopen = () => termOn(t, () => { ws.send(new Uint8Array(0)); if (t === T) termState(true); termNote('connected to ' + name); t.el.focus(); });
   ws.onmessage = (e) => termOn(t, () => {
     if (typeof e.data === 'string') { termNote(e.data); ws.close(); } else termFeed(t.dec.decode(e.data, { stream: true }));
   });

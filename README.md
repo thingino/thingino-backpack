@@ -268,11 +268,11 @@ The UART goes back to its own baud rate and 8N1 then too.
 #### Terminal
 
 The status page's Terminal tab is a console in the browser, over a WebSocket at
-`/api/console?uart=<0 to 2>`. It is a client like socat: opening it takes the UART over,
-and socat takes it back the same way. It shows colors and busybox's line editing, and sends
-every key, Ctrl and the arrow keys included; Ctrl-C over a selection copies it instead.
-Each UART keeps its own scrollback. Full-screen programs (vi, top) need a terminal on the
-TCP port.
+`/api/console` (UART 1), `/api/console/1` or `/api/console/2`. It is a client like socat:
+opening it takes the UART over, and socat takes it back the same way. It shows colors and
+busybox's line editing, and sends every key, Ctrl and the arrow keys included; Ctrl-C over a
+selection copies it instead. Each UART keeps its own scrollback. Full-screen programs (vi,
+top) need a terminal on the TCP port.
 
 #### Extra UARTs
 
