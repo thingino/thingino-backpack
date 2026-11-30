@@ -7,7 +7,9 @@
 //! camera. When the console connection ends, the page gets a text frame saying why.
 //!
 //! ESP-IDF answers the WebSocket handshake itself and calls no handler for it, so a session
-//! opens on the first frame the page sends; the page sends an empty one as it connects.
+//! opens on the page's `open`, a text frame it sends as it connects. Keys come as binary
+//! frames; the page's other text frames, a `ping` every few seconds, only keep the server
+//! from taking the socket for a newer connection.
 
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpStream};
@@ -16,7 +18,7 @@ use std::thread;
 
 use esp_idf_svc::http::server::ws::EspHttpWsConnection;
 use esp_idf_svc::http::server::EspHttpServer;
-use esp_idf_svc::sys::EspError;
+use esp_idf_svc::sys::{self, EspError};
 use esp_idf_svc::ws::FrameType;
 use log::{info, warn};
 
@@ -35,10 +37,19 @@ pub fn register(server: &mut EspHttpServer<'static>) -> Result<(), EspError> {
                 close(ws.session());
                 return Ok(());
             }
-            if !SESSIONS.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|(id, _)| *id == ws.session()) {
-                open(ws, line)?;
+            let (kind, bytes) = receive(ws)?;
+            let session = ws.session();
+            let open_now = SESSIONS.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|(id, _)| *id == session);
+            match kind {
+                // Only the page's `open` starts a session: a session the console ended stays
+                // ended, or a page's next ping would take the console back from whoever took it.
+                sys::httpd_ws_type_t_HTTPD_WS_TYPE_TEXT if !open_now && bytes == b"open" => open(ws, line),
+                sys::httpd_ws_type_t_HTTPD_WS_TYPE_BINARY if open_now => {
+                    input(session, &bytes);
+                    Ok(())
+                }
+                _ => Ok(()),
             }
-            if ws.is_new() { Ok(()) } else { input(ws) }
         })?;
     }
     Ok(())
@@ -70,6 +81,7 @@ fn open(ws: &EspHttpWsConnection, line: usize) -> Result<(), String> {
             };
             if !why.is_empty() {
                 let _ = sender.send(FrameType::Text(false), why.as_bytes());
+                let _ = sender.send(FrameType::Close, &[]);
             }
             close(session);
         })
@@ -90,25 +102,51 @@ fn close(session: i32) {
     }
 }
 
-fn input(ws: &mut EspHttpWsConnection) -> Result<(), String> {
-    // A zero-length buffer asks for the frame's size without taking it. A frame that will
-    // not read is the page's close frame: the session ends through the close handler.
-    let Ok((_, len)) = ws.recv(&mut []) else {
-        return Ok(());
-    };
-    let mut bytes = vec![0u8; len];
-    let Ok((kind, len)) = ws.recv(&mut bytes) else {
-        return Ok(());
-    };
-    if !matches!(kind, FrameType::Binary(_) | FrameType::Text(_)) || len == 0 {
-        return Ok(());
-    }
+/// Reads a frame: its kind and payload.
+///
+/// Straight from ESP-IDF rather than through esp-idf-svc, which has two ways to lose one:
+/// the first frame after the handshake still carries the handshake's GET, so it takes that
+/// call for the handshake and will not read it, and it reads an empty frame's payload with
+/// a length of 0, which ESP-IDF takes as the start of the next frame. A frame left unread or
+/// half read puts the socket out of step, so one that does not read ends the session and
+/// closes the socket.
+fn receive(ws: &EspHttpWsConnection) -> Result<(sys::httpd_ws_type_t, Vec<u8>), String> {
     let session = ws.session();
+    let (server, req) = match ws {
+        EspHttpWsConnection::New(server, req) | EspHttpWsConnection::Receiving(server, req, _) => (*server, *req),
+        EspHttpWsConnection::Closed(_) => return Err("terminal: the socket is closed".into()),
+    };
+    let mut frame = sys::httpd_ws_frame_t::default();
+    // SAFETY: the request is the one ESP-IDF is calling this handler with; a length of 0
+    // reads the frame's header only.
+    let mut read = sys::esp!(unsafe { sys::httpd_ws_recv_frame(req, &mut frame, 0) });
+    let mut bytes = vec![0u8; frame.len];
+    if read.is_ok() && frame.len > 0 {
+        frame.payload = bytes.as_mut_ptr();
+        // SAFETY: as above; the payload buffer holds `frame.len` bytes.
+        read = sys::esp!(unsafe { sys::httpd_ws_recv_frame(req, &mut frame, frame.len) });
+    }
+    read.map_err(|err| {
+        warn!("terminal: session {session}: a frame did not read ({err}); closing it");
+        close(session);
+        // esp-idf-svc answers ESP-IDF with success whatever the handler returns, so the
+        // socket is closed here.
+        // SAFETY: the server and socket this handler is called for.
+        unsafe { sys::httpd_sess_trigger_close(server, session) };
+        format!("terminal: {err}")
+    })?;
+    Ok((frame.type_, bytes))
+}
+
+/// Keys for the camera.
+fn input(session: i32, bytes: &[u8]) {
+    if bytes.is_empty() {
+        return;
+    }
     let sessions = SESSIONS.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some((_, stream)) = sessions.iter().find(|(id, _)| *id == session) {
-        if let Err(err) = (&**stream).write_all(&bytes[..len]) {
+        if let Err(err) = (&**stream).write_all(bytes) {
             warn!("terminal: session {session}: {err}");
         }
     }
-    Ok(())
 }

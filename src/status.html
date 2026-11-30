@@ -864,6 +864,7 @@ function termShow(i, reconnect) {
 // Runs `fn` against terminal `t`, whichever is shown.
 function termOn(t, fn) { const keep = T; T = t; try { fn(); } finally { T = keep; } }
 function termClose() {
+  T.want = false;
   const ws = T.ws;
   if (!ws) return;
   T.ws = null;
@@ -993,14 +994,38 @@ function termOpen() {
   ws.binaryType = 'arraybuffer';
   t.dec = new TextDecoder();
   t.ws = ws;
+  t.want = true;
+  let said = false, keep = null;
   const name = U.uarts[t.i] ? U.uarts[t.i].name : 'camera';
-  // The unit opens the console on the first frame it gets, so one goes out at once.
-  ws.onopen = () => termOn(t, () => { ws.send(new Uint8Array(0)); if (t === T) termState(true); termNote('connected to ' + name); t.el.focus(); });
-  ws.onmessage = (e) => termOn(t, () => {
-    if (typeof e.data === 'string') { termNote(e.data); ws.close(); } else termFeed(t.dec.decode(e.data, { stream: true }));
+  // Text frames are for the unit, keys go as binary. The unit opens the console on `open`,
+  // and a frame every few seconds keeps the socket from being the one the unit closes when
+  // it needs room.
+  ws.onopen = () => termOn(t, () => {
+    ws.send('open');
+    keep = setInterval(() => { if (ws.readyState === 1) ws.send('ping'); }, 5000);
+    t.retries = 0;
+    if (t === T) termState(true);
+    termNote('connected to ' + name);
+    if (t === T) t.el.focus();
   });
-  ws.onclose = () => termOn(t, () => { if (t.ws === ws) { t.ws = null; if (t === TS[t.i]) termState(false); termNote('disconnected'); } });
-  ws.onerror = () => toast('The terminal could not connect.', true);
+  ws.onmessage = (e) => termOn(t, () => {
+    if (typeof e.data === 'string') { said = true; termNote(e.data); ws.close(); } else termFeed(t.dec.decode(e.data, { stream: true }));
+  });
+  ws.onclose = () => termOn(t, () => {
+    clearInterval(keep);
+    if (t.ws !== ws) return;
+    t.ws = null;
+    if (t === TS[t.i]) termState(false);
+    // Dropped, rather than closed by the console (taken over, say): try again a few times.
+    if (!said && t.want && (t.retries || 0) < 5) {
+      t.retries = (t.retries || 0) + 1;
+      termNote('connection lost; reconnecting');
+      setTimeout(() => termOn(t, () => { if (t.want && !t.ws) termOpen(); }), 1000 * t.retries);
+    } else {
+      t.want = false;
+      termNote('disconnected');
+    }
+  });
 }
 $('term-open').onclick = () => { if (T.ws) termClose(); else termOpen(); };
 seg($('term-colors'), PLAIN ? 'plain' : 'show');

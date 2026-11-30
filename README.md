@@ -280,7 +280,8 @@ The status page's Terminal tab is a console in the browser, over a WebSocket at
 opening it takes the UART over, and socat takes it back the same way. It shows colors and
 busybox's line editing, and sends every key, Ctrl and the arrow keys included; Ctrl-C over a
 selection copies it instead. Plain text, on the Settings tab, drops the colors and bold a
-console sends, for this browser. Each UART keeps its own scrollback. Full-screen programs (vi,
+console sends, for this browser. A terminal whose connection drops reconnects by itself; one
+taken over by another client says so and stays closed. Each UART keeps its own scrollback. Full-screen programs (vi,
 top) need a terminal on the TCP port.
 
 #### Extra UARTs
