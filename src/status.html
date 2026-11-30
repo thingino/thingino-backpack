@@ -199,7 +199,7 @@ footer .v { color: var(--ink2); }
   </div>
   <p class="muted" id="bl-state">No boot log yet: one is recorded each time the camera powers on.</p>
   <pre class="term" id="bl-text" tabindex="0"></pre>
-  <p class="muted">UART 1 from the camera's last power-on, shown as it comes in, for as long as set here (from the next power-on), and 32 KB at most: whether or not a terminal is open, and each power-on replaces the last. A camera on the backpack's own supply boots with the backpack, before it can record, so its first moments are missing; one behind the power switch is recorded whole. Power-cycle and record needs the power switch.</p>
+  <p class="muted">Records the camera's console each time it powers on, even with no terminal open. Each recording replaces the last. A camera that shares the backpack's power starts booting before recording begins, so its first lines may be missing.</p>
   </div>
 </section>
 </div>
@@ -1051,9 +1051,9 @@ $('term-open').onclick = () => { if (T.ws) termClose(); else termOpen(); };
 const BL = { id: 0, at: 0, dec: new TextDecoder(), busy: false, recording: false, ended: 0 };
 // Why a capture stopped, for the status line and the line closing the log.
 function blWhy(b) {
-  if (b.stopped === 'full') return 'the ' + (b.limit / 1024) + ' KB limit was reached after ' + b.stopped_after_s + ' s';
-  if (b.stopped === 'memory') return 'the backpack ran out of memory after ' + b.stopped_after_s + ' s';
-  return 'its ' + b.window_s + ' s were up';
+  if (b.stopped === 'full') return 'full after ' + b.stopped_after_s + ' s';
+  if (b.stopped === 'memory') return 'out of memory after ' + b.stopped_after_s + ' s';
+  return 'done after ' + b.window_s + ' s';
 }
 function blShow(b) {
   $('bl-get').disabled = $('bl-copy').disabled = !b;
@@ -1063,11 +1063,11 @@ function blShow(b) {
   const kb = (b.bytes / 1024).toFixed(1);
   $('bl-badge').textContent = b.recording ? 'recording' : { full: 'limit reached', memory: 'out of memory', time: 'done' }[b.stopped];
   $('bl-badge').className = 'badge ' + (b.recording ? 'good' : (b.stopped === 'time' ? '' : 'warn'));
+  const from = b.reason === 'the backpack powered up' ? 'started at power-up' : 'started when the camera was switched on';
   $('bl-state').textContent = (b.recording
-    ? 'Recording: ' + kb + ' of ' + (b.limit / 1024) + ' KB, ' + Math.min(b.age_s, b.window_s) + ' of ' + b.window_s + ' s'
-    : kb + ' KB; stopped because ' + blWhy(b))
-    + '. From when ' + b.reason + ', ' + ago + ' ago'
-    + (b.after_power_on_ms !== null ? '; recording began ' + b.after_power_on_ms + ' ms after power-on' : '') + '.';
+    ? ['Recording', kb + ' of ' + (b.limit / 1024) + ' KB', Math.min(b.age_s, b.window_s) + ' of ' + b.window_s + ' s']
+    : [(b.stopped === 'full' ? Math.round(b.bytes / 1024) : kb) + ' KB', blWhy(b),
+       from + ', ' + ago + ' ago' + (b.after_power_on_ms !== null ? ' (' + b.after_power_on_ms + ' ms in)' : '')]).join(' · ');
   if (b.id !== BL.id || b.bytes > BL.at) blPoll().then(() => blEnd(b)); else blEnd(b);
 }
 // Once a capture has stopped and the view has all of it, a line says why.
@@ -1076,7 +1076,7 @@ function blEnd(b) {
   BL.ended = b.id;
   const line = document.createElement('div');
   line.className = 'note';
-  line.textContent = '[recording stopped: ' + blWhy(b) + ']';
+  line.textContent = '[stopped: ' + blWhy(b) + ']';
   $('bl-text').append(line);
 }
 // Fetches what the view has not shown yet, as long as there is more.
@@ -1105,7 +1105,7 @@ $('bl-get').onclick = () => { location.href = '/api/bootlog?download'; };
 // The log as shown, colors gone, under the line on where it came from.
 $('bl-copy').onclick = () => {
   const b = $('bl-copy');
-  copy('# boot log: ' + $('bl-state').textContent + '\n' + $('bl-text').textContent)
+  copy('# boot log · ' + $('bl-state').textContent + '\n' + $('bl-text').textContent)
     .then(() => { b.textContent = 'Copied'; setTimeout(() => { b.textContent = 'Copy'; }, 1200); });
 };
 $('bl-window').onclick = async (e) => {
