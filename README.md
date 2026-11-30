@@ -174,6 +174,12 @@ After that, updates go over the network ([Firmware updates](#firmware-updates)),
 USB with `erase_region 0xf000 0x2000` and `write_flash 0x20000 images/app.bin`; both keep
 the saved Wi-Fi settings. The build fails when the app outgrows its 1.9 MB OTA slot.
 
+## Tutorials
+
+Short tutorials that play in the browser are at https://thingino.github.io/tutorials/backpack/:
+installing the firmware, the hookup, flashing with a clip, and a tour of the status page.
+Their source is [thingino/tutorials](https://github.com/thingino/tutorials).
+
 ## First boot
 
 On the P4 there is nothing to set up: it takes its addresses on Ethernet. The S2 and S3,
