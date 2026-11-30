@@ -91,7 +91,8 @@ pub fn start() {
 }
 
 /// Stops the log going out on the UART, which serves a camera's chip from now on; it is
-/// still kept.
+/// still kept. The P4's extra UARTs leave the log's alone.
+#[cfg(not(esp32p4))]
 pub fn quiet() {
     QUIET.store(true, Ordering::Relaxed);
 }
