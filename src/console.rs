@@ -394,7 +394,10 @@ fn serve_one(
     let mut progressed = false;
 
     if ready[0].revents != 0 {
-        if let Ok(read) = uart.read(output, 0) {
+        // A UART can report itself readable with nothing to read: a line held low, as by
+        // an unpowered chip, is one long break. Only bytes count as progress, or the loop
+        // would spin and the task watchdog would restart the unit.
+        if let Some(read) = uart.read(output, 0).ok().filter(|&read| read > 0) {
             progressed = true;
             if let Some(active) = client.as_mut() {
                 if let Err(err) = send(active, &output[..read]) {
