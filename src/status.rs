@@ -90,14 +90,14 @@ pub fn start(hostname: &str, camera: Arc<Camera>, wifi: Option<Wifi>, nvs: EspDe
     mdns.add_service(Some(hostname), "_thingino", "_tcp", 80, &[])
         .map_err(|err| format!("mDNS: {err}"))?;
 
-    // lwIP's socket budget is shared with the daemon and mDNS, and one browser at a time
-    // is all a status page sees; but a browser opens several connections at once, and the
-    // server closes the least recently used one when it runs out, which would be a quiet
-    // terminal's. The handlers format onto the heap; a firmware update's write and verify
-    // left 0.7 KB of 4 KB unused, but /api/spi, a loopback serprog session inside a
-    // handler, overflowed 5 KB, so 8 KB.
+    // A browser opens up to six connections to the unit, and its terminals a WebSocket
+    // each. When all are taken, the server closes the least recently used to make room,
+    // and a terminal only being read from would be that one: room for two tabs, out of
+    // lwIP's budget (sdkconfig.defaults). The handlers format onto the heap; a firmware
+    // update's write and verify left 0.7 KB of 4 KB unused, but /api/spi, a loopback
+    // serprog session inside a handler, overflowed 5 KB, so 8 KB.
     let mut server = EspHttpServer::new(&Configuration {
-        max_open_sockets: 7,
+        max_open_sockets: 14,
         stack_size: 8192,
         ..Default::default()
     })
