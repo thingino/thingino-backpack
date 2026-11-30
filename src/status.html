@@ -138,7 +138,7 @@ footer .v { color: var(--ink2); }
 </div></header>
 
 <main>
-<nav class="tabs" id="tabs"><button data-tab="camera">Camera</button><button data-tab="terminal">Terminal</button><button data-tab="flash">Flash chip</button><button data-tab="wiring">Wiring</button><button data-tab="settings">Settings</button></nav>
+<nav class="tabs" id="tabs"><button data-tab="camera">Camera</button><button data-tab="terminal">Terminal</button><button data-tab="bootlog">Boot log</button><button data-tab="flash">Flash chip</button><button data-tab="wiring">Wiring</button><button data-tab="settings">Settings</button></nav>
 <div class="pane" data-pane="camera"><div class="grid2">
 <section class="card">
   <div class="card-h"><svg viewBox="0 0 24 24"><path d="M3 8h3l2-3h8l2 3h3v11H3z"/><circle cx="12" cy="13" r="3.5"/></svg><h2>Camera</h2><span class="end"><span class="badge" id="power-badge">…</span></span></div>
@@ -185,6 +185,21 @@ footer .v { color: var(--ink2); }
   <div class="card-b">
   <div id="terms"></div>
   <p class="muted">Each UART is also on its own TCP port, raw: connecting here takes it over from socat, and socat takes it back the same way. Click the terminal to type; Ctrl-C over a selection copies it.</p>
+  </div>
+</section>
+</div>
+
+<div class="pane" data-pane="bootlog">
+<section class="card">
+  <div class="card-h"><svg viewBox="0 0 24 24"><path d="M6 3h9l3 3v15H6zM9 9h6M9 13h6M9 17h4"/></svg><h2>Boot log</h2><span class="end"><span class="badge" id="bl-badge">none yet</span><button id="bl-copy" disabled>Copy</button><button id="bl-get" disabled>Download</button><button class="primary" id="bl-cycle">Power-cycle and record</button></span></div>
+  <div class="card-b">
+  <div class="row" style="align-items:center;gap:10px;margin-bottom:8px">
+    <span class="muted">Record for</span>
+    <span class="seg" id="bl-window"><button data-v="5">5 s</button><button data-v="10">10 s</button><button data-v="30">30 s</button><button data-v="60">1 min</button><button data-v="120">2 min</button></span>
+  </div>
+  <p class="muted" id="bl-state">No boot log yet: one is recorded each time the camera powers on.</p>
+  <pre class="term" id="bl-text" tabindex="0"></pre>
+  <p class="muted">UART 1 from the camera's last power-on, shown as it comes in, for as long as set here (from the next power-on), and 32 KB at most: whether or not a terminal is open, and each power-on replaces the last. A camera on the backpack's own supply boots with the backpack, before it can record, so its first moments are missing; one behind the power switch is recorded whole. Power-cycle and record needs the power switch.</p>
   </div>
 </section>
 </div>
@@ -577,6 +592,7 @@ function showTab(name) {
   history.replaceState(null, '', '#' + name);
   if (name === 'terminal') { termCols(); T.el.focus(); }
   if (name === 'camera') fitAddrs();
+  if (name === 'bootlog') blPoll();
 }
 $('tabs').onclick = (e) => { const b = e.target.closest('button'); if (b) showTab(b.dataset.tab); };
 
@@ -668,6 +684,8 @@ async function pollCamera() {
   $('lent-badge').className = 'badge ' + (s.flash_lent ? 'warn' : '');
   seg(document.querySelector('[data-setting="bootsel"]'), s.bootsel);
   seg(document.querySelector('[data-setting="usb_port"]'), s.usb_port);
+  blShow(s.bootlog);
+  if (s.bootlog_s) seg($('bl-window'), String(s.bootlog_s));
   if (s.startup) seg(document.querySelector('[data-setting="startup"]'), s.startup);
   $('early-hold-note').hidden = s.early_hold !== false;
 }
@@ -1028,6 +1046,81 @@ function termOpen() {
   });
 }
 $('term-open').onclick = () => { if (T.ws) termClose(); else termOpen(); };
+/* ---------- boot log ---------- */
+// The capture shown, how much of it, and whether more is coming.
+const BL = { id: 0, at: 0, dec: new TextDecoder(), busy: false, recording: false, ended: 0 };
+// Why a capture stopped, for the status line and the line closing the log.
+function blWhy(b) {
+  if (b.stopped === 'full') return 'the ' + (b.limit / 1024) + ' KB limit was reached after ' + b.stopped_after_s + ' s';
+  if (b.stopped === 'memory') return 'the backpack ran out of memory after ' + b.stopped_after_s + ' s';
+  return 'its ' + b.window_s + ' s were up';
+}
+function blShow(b) {
+  $('bl-get').disabled = $('bl-copy').disabled = !b;
+  if (!b) return;
+  BL.recording = b.recording;
+  const ago = b.age_s < 120 ? b.age_s + ' s' : Math.round(b.age_s / 60) + ' min';
+  const kb = (b.bytes / 1024).toFixed(1);
+  $('bl-badge').textContent = b.recording ? 'recording' : { full: 'limit reached', memory: 'out of memory', time: 'done' }[b.stopped];
+  $('bl-badge').className = 'badge ' + (b.recording ? 'good' : (b.stopped === 'time' ? '' : 'warn'));
+  $('bl-state').textContent = (b.recording
+    ? 'Recording: ' + kb + ' of ' + (b.limit / 1024) + ' KB, ' + Math.min(b.age_s, b.window_s) + ' of ' + b.window_s + ' s'
+    : kb + ' KB; stopped because ' + blWhy(b))
+    + '. From when ' + b.reason + ', ' + ago + ' ago'
+    + (b.after_power_on_ms !== null ? '; recording began ' + b.after_power_on_ms + ' ms after power-on' : '') + '.';
+  if (b.id !== BL.id || b.bytes > BL.at) blPoll().then(() => blEnd(b)); else blEnd(b);
+}
+// Once a capture has stopped and the view has all of it, a line says why.
+function blEnd(b) {
+  if (b.recording || BL.id !== b.id || BL.at < b.bytes || BL.ended === b.id) return;
+  BL.ended = b.id;
+  const line = document.createElement('div');
+  line.className = 'note';
+  line.textContent = '[recording stopped: ' + blWhy(b) + ']';
+  $('bl-text').append(line);
+}
+// Fetches what the view has not shown yet, as long as there is more.
+async function blPoll() {
+  if (BL.busy || !document.querySelector('.pane[data-pane="bootlog"]').classList.contains('on')) return;
+  BL.busy = true;
+  try {
+    for (;;) {
+      const r = await fetch('/api/bootlog?id=' + BL.id + '&from=' + BL.at, { cache: 'no-store' });
+      if (!r.ok) break;
+      const id = +r.headers.get('X-Bootlog-Id'), from = +r.headers.get('X-Bootlog-From');
+      const bytes = new Uint8Array(await r.arrayBuffer());
+      const el = $('bl-text');
+      if (id !== BL.id || from === 0 && BL.at !== 0) { BL.id = id; BL.at = 0; BL.ended = 0; BL.dec = new TextDecoder(); el.textContent = ''; }
+      if (!bytes.length) break;
+      const follow = el.scrollTop + el.clientHeight >= el.scrollHeight - 8;
+      // Colors and cursor moves are dropped, carriage returns too: a log reads as plain text.
+      el.append(BL.dec.decode(bytes, { stream: true }).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\r/g, ''));
+      BL.at = from + bytes.length;
+      if (follow) el.scrollTop = el.scrollHeight;
+    }
+  } catch (e) { /* the next camera poll tries again */ }
+  BL.busy = false;
+}
+$('bl-get').onclick = () => { location.href = '/api/bootlog?download'; };
+// The log as shown, colors gone, under the line on where it came from.
+$('bl-copy').onclick = () => {
+  const b = $('bl-copy');
+  copy('# boot log: ' + $('bl-state').textContent + '\n' + $('bl-text').textContent)
+    .then(() => { b.textContent = 'Copied'; setTimeout(() => { b.textContent = 'Copy'; }, 1200); });
+};
+$('bl-window').onclick = async (e) => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  seg($('bl-window'), b.dataset.v);
+  await act('/api/camera?bootlog_s=' + b.dataset.v);
+  pollCamera();
+};
+$('bl-cycle').onclick = async () => {
+  $('bl-cycle').disabled = true;
+  await act('/api/camera?action=power-cycle', 'Power cycle');
+  $('bl-cycle').disabled = false;
+  pollCamera();
+};
 seg($('term-colors'), PLAIN ? 'plain' : 'show');
 $('term-colors').onclick = (e) => {
   const b = e.target.closest('button');

@@ -216,6 +216,8 @@ and restarts into the setup portal. Erasing the NVS partition (`esptool.py erase
 - **Camera**: power, boot pin, USB devices and who has the flash chip, the power and
   bootrom buttons, and the dfu-remote and console commands, with copy buttons.
 - **Terminal**: the consoles in the browser ([Terminal](#terminal)).
+- **Boot log**: the camera's console from its last power-on, as it comes in
+  ([Boot log](#boot-log)).
 - **Flash chip**: the flashrom command, VCC and HOLD, and the clip's wiring.
 - **Wiring**: the board with the pins in use marked, for the DevKitC-1 and its CH343
   copies, the S3 Super Mini, the XIAO ESP32S3 and the S2 Mini, and a table of them for any
@@ -230,7 +232,10 @@ The page is built into the firmware and gets everything about the unit from the 
 temperature (`temp_c`), which the page's header shows. That is the die's, from the chip's
 own sensor, and reads in whole degrees: a guide, not a thermometer.
 `/api/log` has the unit's own recent log, the last 8 KB of it, for a board whose log UART is
-not wired or serves a camera's chip.
+not wired or serves a camera's chip. After a crash, `/api/info` has its reason as `panic`: a
+Rust panic's message, or for a crash in ESP-IDF its kind and the address it happened at,
+which `addr2line` against the build's ELF turns into a line. The log repeats it at every
+start until the power goes, and notes the last allocation that failed.
 
 ### Flashing
 
@@ -281,8 +286,27 @@ opening it takes the UART over, and socat takes it back the same way. It shows c
 busybox's line editing, and sends every key, Ctrl and the arrow keys included; Ctrl-C over a
 selection copies it instead. Plain text, on the Settings tab, drops the colors and bold a
 console sends, for this browser. A terminal whose connection drops reconnects by itself; one
-taken over by another client says so and stays closed. Each UART keeps its own scrollback. Full-screen programs (vi,
-top) need a terminal on the TCP port.
+taken over by another client says so and stays closed. Each UART keeps its own scrollback.
+Full-screen programs (vi, top) need a terminal on the TCP port.
+
+#### Boot log
+
+The unit records UART 1 from each camera power-on, whether or not a terminal is open: when
+the backpack itself powers up, which is when a camera on its supply boots, and when it
+switches the camera on. The Boot log tab shows it as it comes in, with Copy, Download and
+Power-cycle and record (which needs the power switch). Each recording replaces the last,
+and is kept in memory until the next, or a restart of the backpack.
+
+- It runs for 5 s to 2 min, set on the tab (`POST /api/camera?bootlog_s=30`, kept across
+  restarts), and stops at 32 KB whatever the setting. The tab says why it stopped: its time
+  was up, the 32 KB limit, or memory running out, which ends the recording and nothing else.
+- A camera behind the power switch is recorded whole. One on the backpack's supply starts
+  before the backpack's firmware has the UART, so its first moments are missing; the log
+  says how many milliseconds after power-on the recording began. UART 1 is set up before
+  anything else, and the bootloader (v3) leaves out its own log and, on a power-on, the
+  check of the whole app, to make that as early as it can be.
+- `GET /api/bootlog` is the text, after a line on how it was made; `?download` as a file.
+  `GET /api/camera` reports it as `bootlog`.
 
 #### Extra UARTs
 

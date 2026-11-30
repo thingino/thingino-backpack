@@ -153,6 +153,9 @@ impl State {
             info!("camera: power {}", if on { "on" } else { "off" });
         }
         self.powered = on;
+        if on && !was {
+            crate::bootlog::start("the backpack switched the camera on");
+        }
         if on {
             // At once: the SoC reads its boot select as it comes out of reset.
             self.bootsel(pins);

@@ -10,6 +10,12 @@
 //! * `POST /api/spi`: serprog commands for the flash programmer, from a browser (see
 //!   [`crate::spi_http`]).
 //! * `GET /api/log`: the unit's own recent log, as text.
+//! * `GET /api/bootlog`: the camera's boot log, from its last power-on (see
+//!   [`crate::bootlog`]); `?download` as a file. `?id=<id>&from=<byte>` is the page's live
+//!   view: the bytes it has not seen, up to 8 KB, with the capture's id and where they start
+//!   in `X-Bootlog-Id` and `X-Bootlog-From`. `GET /api/camera` reports it as `bootlog`, and
+//!   how long one runs as `bootlog_s`, which `POST /api/camera?bootlog_s=` sets (5, 10, 30,
+//!   60 or 120).
 //! * `POST /api/board?board=<name>`: the board the Wiring tab draws, kept on the unit;
 //!   `/api/info` has it, or a guess from the chip until one is set.
 //! * `GET /api/uarts`: each UART's on, name, baud rate, pins and TCP port, as JSON.
@@ -128,6 +134,69 @@ pub fn start(hostname: &str, camera: Arc<Camera>, wifi: Option<Wifi>, nvs: EspDe
         })
         .map_err(|err| format!("status page: {err}"))?;
     server
+        .fn_handler("/api/bootlog", Method::Get, |req: Request<&mut EspHttpConnection<'_>>| {
+            let query = req.uri().split_once('?').map_or("", |(_, query)| query).to_owned();
+            let field = |name: &str| query.split('&').find_map(|pair| pair.strip_prefix(name));
+            let Some((id, summary)) = crate::bootlog::summary() else {
+                return req
+                    .into_response(404, None, &[("Content-Type", "text/plain; charset=utf-8")])?
+                    .write_all(b"no boot log yet: one is recorded when the camera powers on\n");
+            };
+            // The live view: what it has not seen of capture `id`, from byte `from`, up to
+            // 8 KB a request; a new capture starts again at 0. The headers say which.
+            if let (Some(seen), Some(from)) = (field("id="), field("from=")) {
+                let (seen, from) = (seen.parse().unwrap_or(0), from.parse().unwrap_or(0));
+                let mut pieces = Vec::new();
+                let (mut id, mut start, mut at) = (seen, from, from);
+                while pieces.len() < 8 * 1024 {
+                    let Some((now, piece_at, piece)) = crate::bootlog::since(id, at) else { break };
+                    if now != id {
+                        (id, start) = (now, 0);
+                        pieces.clear();
+                    }
+                    if piece.is_empty() {
+                        break;
+                    }
+                    if pieces.try_reserve(piece.len()).is_err() {
+                        break;
+                    }
+                    at = piece_at + piece.len();
+                    pieces.extend_from_slice(&piece);
+                }
+                let (id, start) = (id.to_string(), start.to_string());
+                return req
+                    .into_response(
+                        200,
+                        None,
+                        &[
+                            ("Content-Type", "application/octet-stream"),
+                            ("Cache-Control", "no-store"),
+                            ("X-Bootlog-Id", &id),
+                            ("X-Bootlog-From", &start),
+                        ],
+                    )?
+                    .write_all(&pieces);
+            }
+            let mut headers = vec![("Content-Type", "text/plain; charset=utf-8"), ("Cache-Control", "no-store")];
+            if query.split('&').any(|pair| pair == "download") {
+                headers.push(("Content-Disposition", "attachment; filename=\"bootlog.txt\""));
+            }
+            let mut response = req.into_response(200, None, &headers)?;
+            response.write_all(summary.as_bytes())?;
+            response.write_all(b"\n")?;
+            // A piece at a time: the whole log at once could be a block the heap does not have.
+            let mut at = 0;
+            while let Some((now, piece_at, piece)) = crate::bootlog::since(id, at) {
+                if now != id || piece.is_empty() {
+                    break;
+                }
+                response.write_all(&piece)?;
+                at = piece_at + piece.len();
+            }
+            Ok(())
+        })
+        .map_err(|err| format!("status page: {err}"))?;
+    server
         .fn_handler("/api/board", Method::Post, |req: Request<&mut EspHttpConnection<'_>>| {
             let query = req.uri().split_once('?').map_or("", |(_, query)| query);
             let board = crate::pairs(query).into_iter().find(|(key, _)| key == "board").map(|(_, board)| board);
@@ -235,6 +304,10 @@ pub fn start(hostname: &str, camera: Arc<Camera>, wifi: Option<Wifi>, nvs: EspDe
                     "normal" => camera.set_bootrom_at_start(false),
                     _ => Err("startup must be bootrom or normal".into()),
                 };
+                return json(req, &answer(result));
+            }
+            if let Some(seconds) = field("bootlog_s=") {
+                let result = seconds.parse().map_err(|_| "bootlog_s must be a number".to_owned()).and_then(crate::bootlog::set_window);
                 return json(req, &answer(result));
             }
             if let Some(level) = field("bootsel=") {
@@ -495,7 +568,7 @@ fn chip() -> String {
 
 fn camera_json(status: &camera::Status) -> String {
     format!(
-        r#"{{"power":"{}","boot_pin":"{}","usb_devices":{},"usb":[{}],"stuck_s":{},"recoveries":{},"flash_lent":{},"bootsel":"{}","usb_port":"{}","startup":"{}","early_hold":{}}}"#,
+        r#"{{"power":"{}","boot_pin":"{}","usb_devices":{},"usb":[{}],"stuck_s":{},"recoveries":{},"flash_lent":{},"bootsel":"{}","usb_port":"{}","startup":"{}","early_hold":{},"bootlog":{},"bootlog_s":{}}}"#,
         if status.powered { "on" } else { "off" },
         if status.boot_held { "held" } else { "released" },
         status.enumerated,
@@ -507,6 +580,8 @@ fn camera_json(status: &camera::Status) -> String {
         if status.usb_on { "on" } else { "off" },
         if status.bootrom_at_start { "bootrom" } else { "normal" },
         status.early_hold,
+        crate::bootlog::json(),
+        crate::bootlog::window(),
     )
 }
 

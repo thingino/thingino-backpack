@@ -22,8 +22,14 @@ CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 # itself by its next reset is rolled back (src/ota.rs).
 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 # 2: holds the camera's boot pin at power-up when set to (bootloader_components); the
-# firmware reads this to know the bootloader on the unit can.
-CONFIG_BOOTLOADER_PROJECT_VER=2
+# firmware reads this to know the bootloader on the unit can. 3: starts the app sooner.
+CONFIG_BOOTLOADER_PROJECT_VER=3
+# A camera on the backpack's supply boots with it, and its boot log is recorded only once
+# the app is up (src/bootlog.rs): the bootloader's log, on a UART nobody reads remotely,
+# and checking the whole app on a power-on cost a few tenths of a second before that. A
+# reset of any other kind still checks it, and rollback still guards an update.
+CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y
+CONFIG_BOOTLOADER_SKIP_VALIDATE_ON_POWER_ON=y
 
 # No PSRAM. Images stream through the unit, so nothing it does scales with them, and a
 # build that leaves PSRAM alone runs on every ESP32-S3 module whatever PSRAM it has.

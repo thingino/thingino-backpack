@@ -30,6 +30,7 @@ use tdfu_daemon::{listen, TokioClock, DEFAULT_PORT};
 use tdfu_usb::espidf::UsbHost;
 
 mod boot_hold;
+mod bootlog;
 mod camera;
 mod console;
 mod crash;
@@ -103,6 +104,25 @@ fn run() -> Result<(), String> {
     // setup portal is no network, so a firmware that ends up there goes back too.
     ota::confirm_when_reachable(|| !status::endpoints().is_empty());
     let nvs = EspDefaultNvsPartition::take().map_err(|err| err.to_string())?;
+    // UART 1 first of all, ahead of the network: a camera on the backpack's supply is
+    // already booting, and its boot log is recorded from here (src/bootlog.rs). The driver
+    // keeps what comes in until the console thread starts reading.
+    #[cfg(not(esp32p4))]
+    let (tx, rx) = (peripherals.pins.gpio1, peripherals.pins.gpio2);
+    #[cfg(esp32p4)]
+    let (tx, rx) = (peripherals.pins.gpio22, peripherals.pins.gpio23);
+    let uarts = console::settings(&nvs);
+    bootlog::load(&nvs);
+    let first = console::line(0, peripherals.uart1, tx, rx, uarts.bauds[0])?;
+    // A restart, as after an update, is no camera boot.
+    // SAFETY: a plain read of why the chip started.
+    if matches!(
+        unsafe { sys::esp_reset_reason() },
+        sys::esp_reset_reason_t_ESP_RST_POWERON | sys::esp_reset_reason_t_ESP_RST_BROWNOUT
+    ) {
+        bootlog::start(bootlog::BACKPACK_POWER_ON);
+        info!("UART 1 recording {} ms after power-on", bootlog::since_power_on().as_millis());
+    }
     #[cfg(not(esp32p4))]
     let (network, hostname, settings) = {
         let Some(saved) = wifi::saved(&nvs)? else {
@@ -136,11 +156,9 @@ fn run() -> Result<(), String> {
     // until a board is chosen: clear of its Ethernet, console and strapping pins, and
     // nothing more is known.
     #[cfg(not(esp32p4))]
-    let (power, boot, tx, rx) =
-        (peripherals.pins.gpio4, peripherals.pins.gpio9, peripherals.pins.gpio1, peripherals.pins.gpio2);
+    let (power, boot) = (peripherals.pins.gpio4, peripherals.pins.gpio9);
     #[cfg(esp32p4)]
-    let (power, boot, tx, rx) =
-        (peripherals.pins.gpio20, peripherals.pins.gpio21, peripherals.pins.gpio22, peripherals.pins.gpio23);
+    let (power, boot) = (peripherals.pins.gpio20, peripherals.pins.gpio21);
     // The SoC's boot select, on boards that bring it out instead of using the flash's DI.
     #[cfg(not(esp32p4))]
     let bootsel = peripherals.pins.gpio6;
@@ -165,8 +183,7 @@ fn run() -> Result<(), String> {
     let host = UsbHost::install().map_err(|err| err.to_string())?;
     let camera = camera::start(power, boot, bootsel, host.clone(), nvs.clone())?;
     let status_nvs = nvs.clone();
-    let uarts = console::settings(&nvs);
-    let mut lines = vec![console::line(0, peripherals.uart1, tx, rx, uarts.bauds[0])?];
+    let mut lines = vec![first];
     if uarts.extras() {
         // UART 2 takes the clip's CS and DO, UART 3 its CLK and VCC, so the flash programmer
         // stays off. On the S3 UART 3 is UART0, and on the S2 UART 2 is: the log's.

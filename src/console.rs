@@ -57,6 +57,9 @@ const BAUD: u32 = 115_200;
 /// About 90 ms of a chip talking flat out, which covers the longest the thread can be away
 /// from a UART: one chunk of client input going out at the same rate.
 const RX_RING: usize = 1024;
+/// UART 1's: installed ahead of the network for the boot log, it holds what comes in until
+/// the console thread starts, a few tenths of a second at 115200 baud.
+const FIRST_RX_RING: usize = 8192;
 
 /// Client input goes to a UART a hardware FIFO at a time, so writing it never keeps the
 /// thread from the UARTs' input for more than about 11 ms.
@@ -278,7 +281,8 @@ pub fn line(
     let rx_pin = i32::from(rx.pin());
     // No transmit ring: a write returns once its bytes are in the hardware FIFO, which the
     // input chunking keeps short. No event queue: poll() is woken by the driver directly.
-    let config = Config::new().baudrate(Hertz(baud)).rx_fifo_size(RX_RING).tx_fifo_size(0).queue_size(0);
+    let ring = if index == 0 { FIRST_RX_RING } else { RX_RING };
+    let config = Config::new().baudrate(Hertz(baud)).rx_fifo_size(ring).tx_fifo_size(0).queue_size(0);
     let uart = UartDriver::new(uart, tx, rx, Option::<gpio::AnyIOPin>::None, Option::<gpio::AnyIOPin>::None, &config)
         .map_err(|err| format!("UART {}: {err}", index + 1))?;
     BAUDS[index].store(baud, Ordering::Relaxed);
@@ -392,6 +396,9 @@ fn serve_one(
         // would spin and the task watchdog would restart the unit.
         if let Some(read) = uart.read(output, 0).ok().filter(|&read| read > 0) {
             progressed = true;
+            if index == 0 {
+                crate::bootlog::feed(&output[..read]);
+            }
             if let Some(active) = client.as_mut() {
                 if let Err(err) = send(active, &output[..read]) {
                     info!("console {}: client dropped ({err})", index + 1);
