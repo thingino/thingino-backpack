@@ -384,7 +384,7 @@ fn info_json(hostname: &str, camera: (i32, i32, i32), wifi: bool) -> String {
         json_escape(&board()),
         json_escape(&build_id()),
         reset_reason(),
-        crate::last_panic().map_or_else(|| "null".to_owned(), |text| format!(r#""{}""#, json_escape(&text))),
+        crate::crash::last().map_or_else(|| "null".to_owned(), |text| format!(r#""{}""#, json_escape(&text))),
         temperature().map_or_else(|| "null".to_owned(), |c| format!("{c:.1}")),
         console::PORT,
         console::RFC2217_PORT,
