@@ -254,6 +254,16 @@ footer .v { color: var(--ink2); }
     </div>
   </div>
 </section>
+<section class="card">
+  <div class="card-h"><svg viewBox="0 0 24 24"><path d="M4 17l6-5-6-5M12 19h8"/></svg><h2>Terminal</h2></div>
+  <div class="card-b">
+  <div class="setting" style="border-top:0;padding-top:0">
+    <span class="name">Colors</span>
+    <span class="seg" id="term-colors"><button data-v="show">Show</button><button data-v="plain">Plain text</button></span>
+    <span class="help">Plain text drops the colors and bold a console sends, from the next output on. Kept in this browser.</span>
+  </div>
+  </div>
+</section>
 <section class="card" id="wifi-card" hidden>
   <div class="card-h"><svg viewBox="0 0 24 24"><path d="M2 9a15 15 0 0 1 20 0M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0"/><circle cx="12" cy="19.5" r=".8"/></svg><h2>Wi-Fi</h2></div>
   <div class="card-b">
@@ -880,6 +890,10 @@ function termPut(ch) {
   if (T.x >= T.cols) { termRender(); termLine(); }
   T.cells[T.x++] = { c: ch, s: T.style };
 }
+// Plain text: the color and bold codes are read and dropped.
+let PLAIN = false;
+try { PLAIN = localStorage.getItem('backpack-term-plain') === '1'; } catch (e) { /* private mode */ }
+
 function termSgr(n) {
   for (let i = 0; i < n.length; i++) {
     const v = n[i];
@@ -895,6 +909,7 @@ function termSgr(n) {
     else if ((v === 38 || v === 48) && n[i + 1] === 5) { if (n[i + 2] < 16) { if (v === 38) T.fg = n[i + 2]; else T.bg = n[i + 2]; } i += 2; }
     else if ((v === 38 || v === 48) && n[i + 1] === 2) i += 4;
   }
+  if (PLAIN) { T.style = ''; return; }
   T.style = (T.fg !== null ? 'color:' + PALETTE[T.fg] + ';' : '') + (T.bg !== null ? 'background:' + PALETTE[T.bg] + ';' : '')
     + (T.bold ? 'font-weight:700;' : '');
 }
@@ -976,6 +991,15 @@ function termOpen() {
   ws.onerror = () => toast('The terminal could not connect.', true);
 }
 $('term-open').onclick = () => { if (T.ws) termClose(); else termOpen(); };
+seg($('term-colors'), PLAIN ? 'plain' : 'show');
+$('term-colors').onclick = (e) => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  PLAIN = b.dataset.v === 'plain';
+  try { localStorage.setItem('backpack-term-plain', PLAIN ? '1' : '0'); } catch (err) { /* private mode */ }
+  seg($('term-colors'), b.dataset.v);
+  for (const t of TS) if (t) t.style = '';
+};
 $('term-clear').onclick = () => { T.el.textContent = ''; termLine(); T.el.focus(); };
 addEventListener('resize', () => { if (T) termCols(); });
 function termBind(el) {
