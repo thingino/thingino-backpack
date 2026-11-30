@@ -20,6 +20,8 @@
 //!   sense, as JSON.
 //! * `POST /api/camera?action=<action>`: one of [`Action::NAMES`]; answers
 //!   `{"ok":true,"message":...}` or `{"ok":false,"error":...}`.
+//! * `POST /api/camera?startup=bootrom` or `normal`: whether the camera enters its bootrom
+//!   at every start of the backpack, as the bootrom action does. Same answers.
 //! * `POST /api/camera?bootsel=low` or `high`: what BOOTSEL does to boot from USB, now and
 //!   on every boot after. Same answers.
 //! * `POST /api/camera?usb_port=on` or `off`: whether the backpack holds the camera's USB
@@ -36,7 +38,11 @@
 //!   TX power, and restarts into the setup portal. Same answers.
 //! * `GET /api/ota`: the running firmware's version, its OTA slot and whether it is confirmed.
 //! * `POST /api/ota`, a release's app image as the body: writes it to the slot not running
-//!   and restarts into it (see [`crate::ota`]). Same answers.
+//!   and restarts into it (see [`crate::ota`]). Same answers. `GET` also has the
+//!   bootloader's version.
+//! * `POST /api/ota?part=bootloader`, a release's bootloader image as the body: stages and
+//!   verifies it, then copies it over the bootloader; no restart. A power cut during the
+//!   copy leaves a unit that starts only after a flash over USB.
 
 use core::ffi::CStr;
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -180,10 +186,11 @@ pub fn start(hostname: &str, camera: Arc<Camera>, wifi: Option<Wifi>, nvs: EspDe
         .fn_handler("/api/ota", Method::Get, |req: Request<&mut EspHttpConnection<'_>>| {
             let running = ota::running();
             let body = format!(
-                r#"{{"version":"{}","slot":"{}","state":"{}"}}"#,
+                r#"{{"version":"{}","slot":"{}","state":"{}","bootloader":{}}}"#,
                 json_escape(&build_id()),
                 json_escape(&running.slot),
-                running.state.name()
+                running.state.name(),
+                ota::bootloader_version().map_or_else(|| "null".to_owned(), |version| version.to_string())
             );
             json(req, &body)
         })
@@ -198,7 +205,9 @@ pub fn start(hostname: &str, camera: Arc<Camera>, wifi: Option<Wifi>, nvs: EspDe
                     .into_response(411, None, &[("Content-Type", "application/json")])?
                     .write_all(body.as_bytes());
             };
-            let result = ota::update(&mut req, len);
+            let bootloader = req.uri().split_once('?').is_some_and(|(_, query)| query.split('&').any(|pair| pair == "part=bootloader"));
+            let part = if bootloader { ota::Part::Bootloader } else { ota::Part::App };
+            let result = ota::update(&mut req, len, part);
             json(req, &answer(result))
         })
         .map_err(|err| format!("status page: {err}"))?;
@@ -217,6 +226,14 @@ pub fn start(hostname: &str, camera: Arc<Camera>, wifi: Option<Wifi>, nvs: EspDe
                     "on" => camera.set_usb(true),
                     "off" => camera.set_usb(false),
                     _ => Err("usb_port must be on or off".into()),
+                };
+                return json(req, &answer(result));
+            }
+            if let Some(startup) = field("startup=") {
+                let result = match startup {
+                    "bootrom" => camera.set_bootrom_at_start(true),
+                    "normal" => camera.set_bootrom_at_start(false),
+                    _ => Err("startup must be bootrom or normal".into()),
                 };
                 return json(req, &answer(result));
             }
@@ -478,7 +495,7 @@ fn chip() -> String {
 
 fn camera_json(status: &camera::Status) -> String {
     format!(
-        r#"{{"power":"{}","boot_pin":"{}","usb_devices":{},"usb":[{}],"stuck_s":{},"recoveries":{},"flash_lent":{},"bootsel":"{}","usb_port":"{}"}}"#,
+        r#"{{"power":"{}","boot_pin":"{}","usb_devices":{},"usb":[{}],"stuck_s":{},"recoveries":{},"flash_lent":{},"bootsel":"{}","usb_port":"{}","startup":"{}","early_hold":{}}}"#,
         if status.powered { "on" } else { "off" },
         if status.boot_held { "held" } else { "released" },
         status.enumerated,
@@ -488,6 +505,8 @@ fn camera_json(status: &camera::Status) -> String {
         status.flash_lent,
         if status.bootsel_high { "high" } else { "low" },
         if status.usb_on { "on" } else { "off" },
+        if status.bootrom_at_start { "bootrom" } else { "normal" },
+        status.early_hold,
     )
 }
 

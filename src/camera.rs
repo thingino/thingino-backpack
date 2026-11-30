@@ -73,6 +73,8 @@ const NAMESPACE: &str = "camera";
 const BOOTSEL_HIGH: &str = "bootsel_high";
 /// Where the USB setting is kept: 1 for the lines let go of, anything else for held.
 const USB_OFF: &str = "usb_off";
+/// Set: the backpack enters the bootrom at every start of its own.
+const BOOTROM_START: &str = "bootrom_start";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -82,6 +84,9 @@ pub enum Action {
     Bootrom,
     BootHold,
     BootRelease,
+    /// The bootrom at the backpack's start, the boot pin held since the bootloader if
+    /// `.0`.
+    BootromAtStart(bool),
 }
 
 impl Action {
@@ -203,6 +208,10 @@ pub struct Status {
     pub flash_lent: bool,
     pub bootsel_high: bool,
     pub usb_on: bool,
+    /// The camera enters its bootrom at every start of the backpack.
+    pub bootrom_at_start: bool,
+    /// The bootloader on the unit holds the boot pin from power-up for it.
+    pub early_hold: bool,
 }
 
 /// The flash chip, lent to the flash programmer: the camera's power stays as it is, and the
@@ -253,9 +262,25 @@ pub fn start(
         warn!("camera: reading the USB setting: {err}");
         None
     }) != Some(1);
+    let saved = EspNvs::new(nvs.clone(), NAMESPACE, true).and_then(|store| store.get_u8(BOOTROM_START));
+    let bootrom_at_start = saved.unwrap_or_else(|err| {
+        warn!("camera: reading the startup setting: {err}");
+        None
+    }) == Some(1);
+    if let Err(err) = crate::boot_hold::set(bootrom_at_start, pins.boot, pins.bootsel, bootsel_high) {
+        warn!("camera: {err}");
+    }
+    // A restart, as after an update, leaves the camera alone: it may be running.
+    // SAFETY: a plain read of why the chip started.
+    let reason = unsafe { sys::esp_reset_reason() };
+    let bootrom_at_start =
+        bootrom_at_start && matches!(reason, sys::esp_reset_reason_t_ESP_RST_POWERON | sys::esp_reset_reason_t_ESP_RST_BROWNOUT);
+    // Held since the bootloader: it stays held until the bootrom shows up.
+    let early = bootrom_at_start && crate::boot_hold::bootloader_can();
     // The level goes in before the pin becomes an output, so the boot pin never pulls the
     // flash low for an instant while the camera may be using it.
-    configure(pins.boot, sys::gpio_mode_t_GPIO_MODE_OUTPUT_OD, 1).map_err(|err| format!("boot pin: {err}"))?;
+    configure(pins.boot, sys::gpio_mode_t_GPIO_MODE_OUTPUT_OD, u32::from(!early))
+        .map_err(|err| format!("boot pin: {err}"))?;
     // It sinks against the SoC's own driver on that line, so at full strength.
     // SAFETY: the pin is configured above.
     esp!(unsafe { sys::gpio_set_drive_capability(pins.boot, sys::gpio_drive_cap_t_GPIO_DRIVE_CAP_3) })
@@ -275,7 +300,7 @@ pub fn start(
         pins,
         state: Mutex::new(State {
             powered: true,
-            boot_held: false,
+            boot_held: early,
             tx_at: Some(Instant::now() + TX_AFTER),
             boot_watch: None,
             boot_outcome: None,
@@ -305,6 +330,17 @@ pub fn start(
     let supervisor = Arc::clone(&camera);
     crate::spawn_named(c"camera", 4096, move || supervise(&supervisor, &received))
         .map_err(|err| format!("camera: {err}"))?;
+    if bootrom_at_start {
+        let starter = Arc::clone(&camera);
+        thread::Builder::new()
+            .name("bootrom-start".into())
+            .stack_size(4096)
+            .spawn(move || match starter.request(Action::BootromAtStart(early)) {
+                Ok(done) => info!("camera: at start, {done}"),
+                Err(why) => warn!("camera: entering the bootrom at start: {why}"),
+            })
+            .map_err(|err| format!("camera: {err}"))?;
+    }
     Ok(camera)
 }
 
@@ -350,6 +386,11 @@ impl Camera {
                     .collect()
             },
         );
+        let bootrom_at_start = EspNvs::new(self.nvs.clone(), NAMESPACE, true)
+            .ok()
+            .and_then(|store| store.get_u8(BOOTROM_START).ok().flatten())
+            == Some(1);
+        let early_hold = crate::boot_hold::bootloader_can();
         Status {
             powered,
             boot_held,
@@ -360,7 +401,18 @@ impl Camera {
             flash_lent,
             bootsel_high,
             usb_on,
+            bootrom_at_start,
+            early_hold,
         }
+    }
+
+    /// Whether the camera enters its bootrom at every start of the backpack, from the next
+    /// start on.
+    pub fn set_bootrom_at_start(&self, on: bool) -> Result<String, String> {
+        let store = EspNvs::new(self.nvs.clone(), NAMESPACE, true).map_err(|err| format!("opening NVS: {err}"))?;
+        store.set_u8(BOOTROM_START, u8::from(on)).map_err(|err| err.to_string())?;
+        crate::boot_hold::set(on, self.pins.boot, self.pins.bootsel, self.state().bootsel_high)?;
+        Ok(if on { "the camera enters its bootrom at every start of the backpack" } else { "the camera boots normally" }.into())
     }
 
     /// Sets BOOTSEL's sense, at once and for every boot after, answering what to tell the
@@ -368,6 +420,8 @@ impl Camera {
     pub fn set_bootsel(&self, high: bool) -> Result<String, String> {
         let store = EspNvs::new(self.nvs.clone(), NAMESPACE, true).map_err(|err| format!("opening NVS: {err}"))?;
         store.set_u8(BOOTSEL_HIGH, u8::from(high)).map_err(|err| err.to_string())?;
+        let at_start = store.get_u8(BOOTROM_START).ok().flatten() == Some(1);
+        crate::boot_hold::set(at_start, self.pins.boot, self.pins.bootsel, high)?;
         let mut state = self.state();
         state.bootsel_high = high;
         state.bootsel(&self.pins);
@@ -535,6 +589,7 @@ impl Camera {
                 Ok("power cycled".into())
             }
             Action::Bootrom => self.bootrom(),
+            Action::BootromAtStart(early) => self.bootrom_at_start(early),
             Action::BootHold => {
                 self.state().boot(&self.pins, true);
                 Ok("boot pin held".into())
@@ -589,6 +644,34 @@ impl Camera {
         }
         self.state().boot(&self.pins, false);
         Err("the boot pin was let go before the bootrom was seen".into())
+    }
+
+    /// The bootrom at the backpack's start. With the boot pin held since the bootloader, a
+    /// camera on the backpack's supply came up in its bootrom: it only has to show up on USB.
+    /// Otherwise, or if it does not, as the Enter bootrom button, with the power switch.
+    fn bootrom_at_start(&self, early: bool) -> Result<String, String> {
+        if early {
+            let deadline = Instant::now() + BOOTROM_WITHIN;
+            while Instant::now() < deadline {
+                if !self.host.enumerated().is_empty() {
+                    self.state().boot(&self.pins, false);
+                    // SAFETY: a plain read of the log clock, which starts at power-up.
+                    let ms = unsafe { sys::esp_log_timestamp() };
+                    return Ok(format!(
+                        "the bootrom enumerated {ms} ms after the backpack started, the boot pin held \
+                         since its bootloader; boot pin released"
+                    ));
+                }
+                self.wait(TICK);
+            }
+            self.state().boot(&self.pins, false);
+            warn!(
+                "camera: nothing enumerated within {} s with the boot pin held since the bootloader; \
+                 trying a power cycle",
+                BOOTROM_WITHIN.as_secs()
+            );
+        }
+        self.bootrom()
     }
 
     /// Sleeps for `period` while keeping up with the scheduled work.

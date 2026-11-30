@@ -112,7 +112,7 @@ images stream through it, so the default build runs without PSRAM.
 
 ## Flashing a release
 
-Each [release](https://github.com/thingino/thingino-backpack/releases) has two images per
+Each [release](https://github.com/thingino/thingino-backpack/releases) has three images per
 chip (`esp32s3`, `esp32s2`, `esp32p4`) and a `SHA256SUMS`:
 
 - `thingino-backpack-<chip>.bin` is a first install: the bootloader, the partition table
@@ -121,6 +121,10 @@ chip (`esp32s3`, `esp32s2`, `esp32p4`) and a `SHA256SUMS`:
 - `thingino-backpack-<chip>-app.bin` is an update, which keeps the Wi-Fi settings: upload it
   in the status page's Firmware section (see [Firmware updates](#firmware-updates)), or
   write it at 0x20000 over USB after erasing the OTA state at 0xf000.
+- `thingino-backpack-<chip>-bootloader.bin` updates the bootloader of an installed unit, in
+  the same Firmware section (see [Firmware updates](#firmware-updates)). It is what
+  [bootrom at startup](#bootrom-at-startup) needs on a camera that shares the backpack's
+  supply.
 
 ```sh
 esptool.py --chip esp32s3 write_flash 0x0 thingino-backpack-esp32s3.bin
@@ -218,11 +222,13 @@ and restarts into the setup portal. Erasing the NVS partition (`esptool.py erase
   board. The unit guesses its board from the chip (an S3 with flash in its package is a
   Super Mini); a board picked here is kept on the unit, for every browser, and
   `curl -X POST 'http://<host>.local/api/board?board=xiao'` does the same.
-- **Settings**: the UARTs, BOOTSEL and the USB port, the Wi-Fi link and TX power, and
-  firmware updates.
+- **Settings**: the UARTs, the camera at startup, BOOTSEL and the USB port, the terminal's
+  colors, the Wi-Fi link and TX power, and firmware updates.
 
 The page is built into the firmware and gets everything about the unit from the API:
-`/api/info` has its name, chip, version, ports, addresses and pins.
+`/api/info` has its name, chip, version, ports, addresses and pins, and the chip's
+temperature (`temp_c`), which the page's header shows. That is the die's, from the chip's
+own sensor, and reads in whole degrees: a guide, not a thermometer.
 `/api/log` has the unit's own recent log, the last 8 KB of it, for a board whose log UART is
 not wired or serves a camera's chip.
 
@@ -273,7 +279,8 @@ The status page's Terminal tab is a console in the browser, over a WebSocket at
 `/api/console` (UART 1), `/api/console/1` or `/api/console/2`. It is a client like socat:
 opening it takes the UART over, and socat takes it back the same way. It shows colors and
 busybox's line editing, and sends every key, Ctrl and the arrow keys included; Ctrl-C over a
-selection copies it instead. Each UART keeps its own scrollback. Full-screen programs (vi,
+selection copies it instead. Plain text, on the Settings tab, drops the colors and bold a
+console sends, for this browser. Each UART keeps its own scrollback. Full-screen programs (vi,
 top) need a terminal on the TCP port.
 
 #### Extra UARTs
@@ -325,6 +332,22 @@ Answers are JSON: `{"ok":true,"message":...}` or `{"ok":false,"error":...}`. `GE
 how long a USB transfer has gone unanswered, the power cycles done for recovery, BOOTSEL's
 sense and whether the USB port is connected. `POST /api/camera?bootsel=low` or `high` sets
 BOOTSEL's sense, saved across restarts.
+
+#### Bootrom at startup
+
+`POST /api/camera?startup=bootrom`, or Enter bootrom under At backpack startup on the
+Settings tab, saved across restarts, puts the camera into its bootrom every time the
+backpack powers up; `startup=normal` turns it off. A restart of the backpack, as after an
+update, leaves the camera alone, since it may be running.
+
+A camera on the backpack's own supply reads its boot pin within milliseconds of power-up,
+long before the firmware runs. The backpack's bootloader holds the boot pin, and BOOTSEL as
+its setting has it, at that moment, from a record the firmware keeps in a sector no
+partition uses (0x1f000). The firmware keeps the pin held until the bootrom enumerates, then
+releases it. If nothing enumerates within 10 s, it does what `bootrom` does, for a camera
+behind the power switch. `GET /api/camera` reports the setting (`startup`) and whether the
+unit's bootloader can hold the pin (`early_hold`): an older one cannot, until it is
+updated (see [Firmware updates](#firmware-updates)).
 
 #### USB port
 
@@ -502,6 +525,21 @@ curl http://<host>.local/api/ota         # {"version":...,"slot":"ota_1","state"
   firmware it replaced. Until then, further updates are refused.
 - An update takes about 15 s, the restart included. Better not while a camera is being
   flashed: writing the unit's own flash pauses it for moments at a time.
+
+The same section takes a release's `thingino-backpack-<chip>-bootloader.bin`, and the page
+asks before sending it:
+
+```sh
+curl -X POST --data-binary @thingino-backpack-esp32s3-bootloader.bin \
+  'http://<host>.local/api/ota?part=bootloader'
+```
+
+The image is written to unused flash first (0x12000) and checked there: an app image, one
+for another chip, or one that does not verify is refused, and the bootloader on the unit
+stays. Only then is it copied over the bootloader, which takes about a quarter of a second,
+and runs from the next start; `GET /api/ota` reports its version (`bootloader`). A power cut
+during that copy leaves a unit that starts only after a flash over USB, so keep the power
+on.
 
 ### Recovery
 

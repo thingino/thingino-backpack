@@ -179,6 +179,7 @@ jobs:
           mkdir dist
           cp "$dir/full.bin" "dist/thingino-backpack-${{ matrix.name }}.bin"
           cp "$dir/app.bin" "dist/thingino-backpack-${{ matrix.name }}-app.bin"
+          cp "$dir/bootloader.bin" "dist/thingino-backpack-${{ matrix.name }}-bootloader.bin"
           ls -l dist
 
       - name: Upload the images
@@ -205,13 +206,13 @@ jobs:
           merge-multiple: true
           path: dist
 
-      # Two images per chip, three chips: a leg that produced nothing must not become a
+      # Three images per chip, three chips: a leg that produced nothing must not become a
       # release with a download missing.
       - name: Gather
         run: |
           cd dist
           count=$(ls *.bin | wc -l)
-          test "$count" = 6 || { echo "expected 6 images, have $count:"; ls -l; exit 1; }
+          test "$count" = 9 || { echo "expected 9 images, have $count:"; ls -l; exit 1; }
           sha256sum *.bin > SHA256SUMS
           cat SHA256SUMS
 
@@ -224,7 +225,10 @@ jobs:
           the bootloader, the partition table and the app, and erases the saved Wi-Fi, so the
           unit starts in its setup portal. `thingino-backpack-<chip>-app.bin` is an update that
           keeps the Wi-Fi settings: upload it in the status page's Firmware section, or write it
-          at 0x20000 over USB after erasing the OTA state.
+          at 0x20000 over USB after erasing the OTA state. `thingino-backpack-<chip>-bootloader.bin`
+          replaces the bootloader of a unit already installed, in the same Firmware section,
+          without a restart; keep its power on while it does, as a cut then needs a flash over
+          USB.
 
               esptool.py --chip esp32s3 write_flash 0x0 thingino-backpack-esp32s3.bin
               curl -X POST --data-binary @thingino-backpack-esp32s3-app.bin http://<host>.local/api/ota

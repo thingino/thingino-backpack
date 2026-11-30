@@ -29,6 +29,7 @@ use tdfu_daemon::{listen, TokioClock, DEFAULT_PORT};
 
 use tdfu_usb::espidf::UsbHost;
 
+mod boot_hold;
 mod camera;
 mod console;
 #[cfg(esp32p4)]

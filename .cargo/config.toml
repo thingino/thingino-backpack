@@ -24,3 +24,7 @@ build-std = ["std", "panic_abort"]
 MCU = "esp32s3"
 ESP_IDF_VERSION = "v5.5.5"
 ESP_IDF_TOOLS_INSTALL_DIR = "global"
+# The bootloader hook goes into the ESP-IDF project esp-idf-sys generates.
+ESP_IDF_GLOB_BOOTLOADER_BASE = { value = ".", relative = true }
+ESP_IDF_GLOB_BOOTLOADER_SOURCES = "bootloader_components/*/*.c"
+ESP_IDF_GLOB_BOOTLOADER_CMAKE = "bootloader_components/*/CMakeLists.txt"
