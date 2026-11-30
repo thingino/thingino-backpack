@@ -20,7 +20,7 @@ use esp_idf_svc::hal::task::thread::ThreadSpawnConfiguration;
 use esp_idf_svc::io::vfs::MountedEventfs;
 use esp_idf_svc::nvs::EspDefaultNvsPartition;
 use esp_idf_svc::sys;
-use log::{error, info};
+use log::{error, info, warn};
 use tdfu_daemon::auth::Auth;
 use tdfu_daemon::commands::state::{DaemonState, ReadStaging};
 use tdfu_daemon::serve::{serve, Signals};
@@ -83,9 +83,18 @@ const PANIC_MAGIC: &[u8; 4] = b"PNC1";
 
 /// The panic that caused the last restart, if one did.
 pub(crate) fn last_panic() -> Option<String> {
+    // SAFETY: a plain read of why the chip started.
+    if unsafe { sys::esp_reset_reason() } != sys::esp_reset_reason_t_ESP_RST_PANIC {
+        return None;
+    }
+    kept_panic()
+}
+
+/// The last panic's message, whatever restarts came after it, until the power goes.
+fn kept_panic() -> Option<String> {
     // SAFETY: written only by the panic hook, which runs once, before the restart.
     let kept = unsafe { &*core::ptr::addr_of!(LAST_PANIC) };
-    if unsafe { sys::esp_reset_reason() } != sys::esp_reset_reason_t_ESP_RST_PANIC || &kept[..4] != PANIC_MAGIC {
+    if &kept[..4] != PANIC_MAGIC {
         return None;
     }
     let text = &kept[4..];
@@ -96,6 +105,10 @@ pub(crate) fn last_panic() -> Option<String> {
 fn main() {
     sys::link_patches();
     logbuf::start();
+    // Restarts since, an update's say, would otherwise hide it.
+    if let Some(text) = kept_panic().filter(|_| last_panic().is_none()) {
+        warn!("a panic before an earlier restart: {text}");
+    }
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let text = info.to_string();
