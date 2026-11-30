@@ -223,6 +223,8 @@ and restarts into the setup portal. Erasing the NVS partition (`esptool.py erase
 
 The page is built into the firmware and gets everything about the unit from the API:
 `/api/info` has its name, chip, version, ports, addresses and pins.
+`/api/log` has the unit's own recent log, the last 8 KB of it, for a board whose log UART is
+not wired or serves a camera's chip.
 
 ### Flashing
 

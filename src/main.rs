@@ -33,6 +33,7 @@ mod camera;
 mod console;
 #[cfg(esp32p4)]
 mod eth;
+mod logbuf;
 mod ota;
 #[cfg(not(esp32p4))]
 mod portal;
@@ -93,7 +94,7 @@ pub(crate) fn last_panic() -> Option<String> {
 
 fn main() {
     sys::link_patches();
-    esp_idf_svc::log::EspLogger::initialize_default();
+    logbuf::start();
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let text = info.to_string();

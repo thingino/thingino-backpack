@@ -204,18 +204,11 @@ pub fn pins() -> (i32, i32) {
     (TX_PINS[0].load(Ordering::Relaxed), RX_PIN.load(Ordering::Relaxed))
 }
 
-/// Silences the backpack's own log, for the UART it goes out on to serve a camera's chip.
-/// The P4's extra UARTs leave the log's alone.
+/// Takes the backpack's own log off the UART it goes out on, to serve a camera's chip; it is
+/// still kept for `/api/log`. The P4's extra UARTs leave the log's alone.
 #[cfg(not(esp32p4))]
 pub fn quiet_log() {
-    unsafe extern "C" fn quiet(_: *const core::ffi::c_char, _: sys::va_list) -> core::ffi::c_int {
-        0
-    }
-    // SAFETY: a log level and an output function, both of which ESP-IDF takes at any time.
-    unsafe {
-        sys::esp_log_level_set(c"*".as_ptr(), sys::esp_log_level_t_ESP_LOG_NONE);
-        sys::esp_log_set_vprintf(Some(quiet));
-    }
+    crate::logbuf::quiet();
 }
 
 /// Drives the chips' RX from the UARTs' TX, or leaves them floating. A powered-off chip's RX

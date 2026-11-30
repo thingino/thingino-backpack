@@ -9,6 +9,7 @@
 //!   GPIOs in use, as JSON.
 //! * `POST /api/spi`: serprog commands for the flash programmer, from a browser (see
 //!   [`crate::spi_http`]).
+//! * `GET /api/log`: the unit's own recent log, as text.
 //! * `POST /api/board?board=<name>`: the board the Wiring tab draws, kept on the unit;
 //!   `/api/info` has it, or a guess from the chip until one is set.
 //! * `GET /api/uarts`: each UART's on, name, baud rate, pins and TCP port, as JSON.
@@ -114,6 +115,12 @@ pub fn start(hostname: &str, camera: Arc<Camera>, wifi: Option<Wifi>, nvs: EspDe
     }
     crate::terminal::register(&mut server).map_err(|err| format!("status page: {err}"))?;
     crate::spi_http::register(&mut server).map_err(|err| format!("status page: {err}"))?;
+    server
+        .fn_handler("/api/log", Method::Get, |req: Request<&mut EspHttpConnection<'_>>| {
+            req.into_response(200, None, &[("Content-Type", "text/plain; charset=utf-8"), ("Cache-Control", "no-store")])?
+                .write_all(crate::logbuf::text().as_bytes())
+        })
+        .map_err(|err| format!("status page: {err}"))?;
     server
         .fn_handler("/api/board", Method::Post, |req: Request<&mut EspHttpConnection<'_>>| {
             let query = req.uri().split_once('?').map_or("", |(_, query)| query);
