@@ -361,13 +361,14 @@ fn info_json(hostname: &str, camera: (i32, i32, i32), wifi: bool) -> String {
         },
     );
     format!(
-        r#"{{"name":"{}","chip":"{}","board":"{}","version":"{}","reset":"{}","panic":{},"wifi":{wifi},"ports":{{"dfu":{DEFAULT_PORT},"console":{},"rfc2217":{},"serprog":{}}},"endpoints":[{endpoints}],"pins":{{"power":{},"boot":{},"bootsel":{},"tx":{tx},"rx":{rx},{USB_PINS},"clip":{clip}}}}}"#,
+        r#"{{"name":"{}","chip":"{}","board":"{}","version":"{}","reset":"{}","panic":{},"temp_c":{},"wifi":{wifi},"ports":{{"dfu":{DEFAULT_PORT},"console":{},"rfc2217":{},"serprog":{}}},"endpoints":[{endpoints}],"pins":{{"power":{},"boot":{},"bootsel":{},"tx":{tx},"rx":{rx},{USB_PINS},"clip":{clip}}}}}"#,
         json_escape(hostname),
         json_escape(&chip()),
         json_escape(&board()),
         json_escape(&build_id()),
         reset_reason(),
         crate::last_panic().map_or_else(|| "null".to_owned(), |text| format!(r#""{}""#, json_escape(&text))),
+        temperature().map_or_else(|| "null".to_owned(), |c| format!("{c:.1}")),
         console::PORT,
         console::RFC2217_PORT,
         serprog::PORT,
@@ -375,6 +376,28 @@ fn info_json(hostname: &str, camera: (i32, i32, i32), wifi: bool) -> String {
         camera.1,
         camera.2,
     )
+}
+
+/// The chip's own temperature sensor, once installed: its handle, as an address.
+static SENSOR: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+
+/// The chip's temperature in °C, from its built-in sensor, which reads the die, not the room.
+fn temperature() -> Option<f32> {
+    let handle = *SENSOR.get_or_init(|| {
+        let config = sys::temperature_sensor_config_t { range_min: 20, range_max: 100, ..Default::default() };
+        let mut handle: sys::temperature_sensor_handle_t = core::ptr::null_mut();
+        // SAFETY: the configuration outlives the call, which fills in the handle.
+        let ok = unsafe { sys::temperature_sensor_install(&config, &mut handle) } == sys::ESP_OK
+            && unsafe { sys::temperature_sensor_enable(handle) } == sys::ESP_OK;
+        if ok { handle as usize } else { 0 }
+    });
+    if handle == 0 {
+        return None;
+    }
+    let mut celsius = 0.0_f32;
+    // SAFETY: the handle was installed and enabled above, and is never removed.
+    (unsafe { sys::temperature_sensor_get_celsius(handle as sys::temperature_sensor_handle_t, &mut celsius) } == sys::ESP_OK)
+        .then_some(celsius)
 }
 
 /// Where the board setting is kept.
