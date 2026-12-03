@@ -7,3 +7,8 @@ CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_160=y
 # UART0 for a second console.
 CONFIG_ESP_CONSOLE_UART_DEFAULT=n
 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+
+# 40 MHz flash: an ESP32-C6 of revision v0.1 (a XIAO ESP32C6 among them) booted at 80 MHz
+# from power-on, but its ROM misread the bootloader after every software or watchdog
+# reset ("Checksum failure"), so a unit restarting itself looped until power was cut.
+CONFIG_ESPTOOLPY_FLASHFREQ_40M=y
