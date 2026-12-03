@@ -39,18 +39,21 @@ use crate::rfc2217::{Port, Session, IAC};
 pub const PORT: u16 = 3000;
 pub const RFC2217_PORT: u16 = 2217;
 
-/// How many UARTs the chip has room for: the S2 has two in all, one of them the log's.
-#[cfg(esp32s2)]
+/// How many UARTs the chip has room for: the S2 has two in all, one of them the log's; the
+/// C6 has two, its log on USB.
+#[cfg(any(esp32s2, esp32c6))]
 pub const LINES: usize = 2;
-#[cfg(not(esp32s2))]
+#[cfg(not(any(esp32s2, esp32c6)))]
 pub const LINES: usize = 3;
 
 /// Each UART's TX and RX GPIOs, as `main` hands them out: UART 2 on the clip's CS and DO,
 /// UART 3 on its CLK and VCC.
-#[cfg(not(esp32p4))]
+#[cfg(any(esp32s2, esp32s3))]
 pub const PINS: [(i32, i32); 3] = [(1, 2), (5, 8), (7, 3)];
 #[cfg(esp32p4)]
 pub const PINS: [(i32, i32); 3] = [(22, 23), (45, 47), (46, 32)];
+#[cfg(esp32c6)]
+pub const PINS: [(i32, i32); 3] = [(22, 23), (2, 20), (19, 21)];
 
 const BAUD: u32 = 115_200;
 
@@ -208,8 +211,8 @@ pub fn pins() -> (i32, i32) {
 }
 
 /// Takes the backpack's own log off the UART it goes out on, to serve a camera's chip; it is
-/// still kept for `/api/log`. The P4's extra UARTs leave the log's alone.
-#[cfg(not(esp32p4))]
+/// still kept for `/api/log`. The P4's and C6's extra UARTs leave the log's alone.
+#[cfg(any(esp32s2, esp32s3))]
 pub fn quiet_log() {
     crate::logbuf::quiet();
 }
@@ -293,6 +296,13 @@ pub fn line(
     UART_PORTS[index].store(i32::try_from(uart.port()).unwrap_or(-1), Ordering::SeqCst);
     TX_PINS[index].store(tx_pin, Ordering::SeqCst);
     apply_tx();
+    // ESP-IDF registers /dev/uart with a UART console; the C6's is on USB.
+    #[cfg(esp32c6)]
+    {
+        static REGISTERED: std::sync::Once = std::sync::Once::new();
+        // SAFETY: registers ESP-IDF's UART file system, once.
+        REGISTERED.call_once(|| unsafe { sys::uart_vfs_dev_register() });
+    }
     // Opened only for poll(); the bytes themselves go through the driver.
     let ready = File::open(format!("/dev/uart/{}", uart.port())).map_err(|err| format!("UART {}: {err}", index + 1))?;
     Ok(Line { index, uart, ready })

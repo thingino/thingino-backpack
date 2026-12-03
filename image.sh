@@ -9,6 +9,7 @@
 #   psram   ESP32-S3 with octal PSRAM (sdkconfig.psram)
 #   s2      ESP32-S2 with PSRAM (sdkconfig.esp32s2)
 #   p4      ESP32-P4 on Ethernet (sdkconfig.esp32p4)
+#   c6      ESP32-C6, the Seeed XIAO ESP32C6: no USB host, so no DFU (sdkconfig.esp32c6)
 set -e
 cd "$(dirname "$0")"
 . ./env.sh
@@ -20,7 +21,8 @@ case "$1" in
 psram) overlay=sdkconfig.psram ;;
 s2) chip=esp32s2 target=xtensa-esp32s2-espidf overlay=sdkconfig.esp32s2 ;;
 p4) chip=esp32p4 target=riscv32imafc-esp-espidf overlay=sdkconfig.esp32p4 ;;
-*) echo "usage: $0 [psram|s2|p4]" >&2; exit 2 ;;
+c6) chip=esp32c6 target=riscv32imac-esp-espidf overlay=sdkconfig.esp32c6 features=--no-default-features ;;
+*) echo "usage: $0 [psram|s2|p4|c6]" >&2; exit 2 ;;
 esac
 if [ -n "$1" ]; then
 	export CARGO_TARGET_DIR="target-$1"
@@ -28,7 +30,7 @@ if [ -n "$1" ]; then
 	images="images/$1"
 fi
 export MCU="$chip"
-cargo build --release --bin backpack --target "$target"
+cargo build --release --bin backpack --target "$target" $features
 out=${CARGO_TARGET_DIR:-target}/$target/release
 mkdir -p "$images"
 cp "$(ls -t "$out"/build/esp-idf-sys-*/out/build/bootloader/bootloader.bin | head -1)" "$images"/bootloader.bin

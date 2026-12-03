@@ -21,8 +21,12 @@
 //! power cycle with the boot pin held, so the bootrom finds no SPL and leaves the flash's
 //! pins alone; the camera stays on in its bootrom until they are back, then goes off.
 //!
-//! The camera's USB lines can be let go of, a setting saved in NVS (see [`crate::usb`]).
+//! The camera's USB lines can be let go of, a setting saved in NVS (see `crate::usb`).
 //! Entering the bootrom needs them, as the bootrom only shows up on USB.
+//!
+//! A build without USB (the ESP32-C6's) cannot see the bootrom: entering it holds the boot
+//! pin through the power cycle for [`PARK_FOR`], by which time the bootrom has given up on
+//! the flash, and the checks that the power really went off rest on the UART alone.
 
 use core::sync::atomic::{AtomicU32, Ordering};
 use core::time::Duration;
@@ -32,14 +36,18 @@ use std::thread;
 use std::time::Instant;
 
 use esp_idf_svc::hal::gpio::OutputPin;
+#[cfg(feature = "usb")]
 use esp_idf_svc::hal::task::block_on;
 use esp_idf_svc::nvs::{EspDefaultNvsPartition, EspNvs};
 use esp_idf_svc::sys::{self, esp};
 use log::{info, warn};
+#[cfg(feature = "usb")]
 use tdfu_usb::espidf::UsbHost;
+#[cfg(feature = "usb")]
 use tdfu_usb::LocalUsbBackend;
 
 use crate::console;
+#[cfg(feature = "usb")]
 use crate::usb;
 
 /// Long enough for the camera's supply to drain, so a power cycle is a cold boot.
@@ -55,8 +63,10 @@ const PARK_FOR: Duration = Duration::from_secs(2);
 /// that never lost power.
 const NEVER_LEFT: Duration = Duration::from_millis(300);
 /// A device kept from closing this long by a control transfer it never answered is dead.
+#[cfg(feature = "usb")]
 const STUCK_LIMIT: Duration = Duration::from_secs(10);
 /// Port power cycles in a row that did not get the camera enumerated.
+#[cfg(feature = "usb")]
 const FAILED_ENUMERATIONS: u32 = 3;
 const FIRST_COOLDOWN: Duration = Duration::from_secs(30);
 const LONGEST_COOLDOWN: Duration = Duration::from_secs(600);
@@ -234,6 +244,7 @@ type Request = (Action, SyncSender<Result<String, String>>);
 pub struct Camera {
     pins: Pins,
     state: Mutex<State>,
+    #[cfg(feature = "usb")]
     host: UsbHost,
     requests: Sender<Request>,
     recoveries: AtomicU32,
@@ -246,7 +257,7 @@ pub fn start(
     power: impl OutputPin + 'static,
     boot: impl OutputPin + 'static,
     bootsel: impl OutputPin + 'static,
-    host: UsbHost,
+    #[cfg(feature = "usb")] host: UsbHost,
     nvs: EspDefaultNvsPartition,
 ) -> Result<Arc<Camera>, String> {
     let pins = Pins {
@@ -265,6 +276,8 @@ pub fn start(
         warn!("camera: reading the USB setting: {err}");
         None
     }) != Some(1);
+    // No USB port to hold.
+    let usb_on = usb_on && cfg!(feature = "usb");
     let saved = EspNvs::new(nvs.clone(), NAMESPACE, true).and_then(|store| store.get_u8(BOOTROM_START));
     let bootrom_at_start = saved.unwrap_or_else(|err| {
         warn!("camera: reading the startup setting: {err}");
@@ -317,6 +330,7 @@ pub fn start(
             bootsel_high,
             usb_on,
         }),
+        #[cfg(feature = "usb")]
         host,
         requests,
         recoveries: AtomicU32::new(0),
@@ -325,6 +339,7 @@ pub fn start(
     // Released, whichever its sense.
     camera.state().bootsel(&camera.pins);
     // The library came up with the lines held.
+    #[cfg(feature = "usb")]
     if !usb_on {
         if let Err(err) = usb::connect(false) {
             warn!("camera: letting go of USB: {err}");
@@ -380,6 +395,7 @@ impl Camera {
             (state.powered, state.boot_held, state.flash_lent, state.bootsel_high, state.usb_on)
         };
         // What the USB library read at enumeration: nothing goes over the bus for it.
+        #[cfg(feature = "usb")]
         let usb_ids = block_on(self.host.list()).map_or_else(
             |_| Vec::new(),
             |found| {
@@ -389,6 +405,8 @@ impl Camera {
                     .collect()
             },
         );
+        #[cfg(not(feature = "usb"))]
+        let usb_ids = Vec::new();
         let bootrom_at_start = EspNvs::new(self.nvs.clone(), NAMESPACE, true)
             .ok()
             .and_then(|store| store.get_u8(BOOTROM_START).ok().flatten())
@@ -397,9 +415,12 @@ impl Camera {
         Status {
             powered,
             boot_held,
-            enumerated: self.host.enumerated().len(),
+            enumerated: self.enumerated(),
             usb_ids,
+            #[cfg(feature = "usb")]
             stuck_for: self.host.stuck_for(),
+            #[cfg(not(feature = "usb"))]
+            stuck_for: None,
             recoveries: self.recoveries.load(Ordering::Relaxed),
             flash_lent,
             bootsel_high,
@@ -432,8 +453,15 @@ impl Camera {
         Ok(format!("BOOTSEL {}", bootsel_name(high)))
     }
 
+    /// A build without USB has no port to hold or let go of.
+    #[cfg(not(feature = "usb"))]
+    pub fn set_usb(&self, _on: bool) -> Result<String, String> {
+        Err("this backpack has no USB host".into())
+    }
+
     /// Holds the camera's USB lines or lets go of them, at once and for every boot after,
     /// answering what to tell the user.
+    #[cfg(feature = "usb")]
     pub fn set_usb(&self, on: bool) -> Result<String, String> {
         let mut state = self.state();
         usb::connect(on).map_err(|err| format!("USB port: {err}"))?;
@@ -467,7 +495,7 @@ impl Camera {
         }
         let checked = if park {
             self.park()
-        } else if !self.host.enumerated().is_empty() {
+        } else if self.enumerated() > 0 {
             Err("the camera is on the USB bus, so it still has power".into())
         } else if console::camera_tx_high() {
             Err("the camera's UART TX is high, so it still has power".into())
@@ -503,7 +531,7 @@ impl Camera {
         thread::sleep(OFF_FOR);
         // A camera still on the USB bus, or still driving its UART TX, never lost power and is
         // still using the flash; the boot pin stays out of it.
-        if !self.host.enumerated().is_empty() || console::camera_tx_high() {
+        if self.enumerated() > 0 || console::camera_tx_high() {
             self.state().power(&self.pins, true);
             return Err("the camera kept its power through the power cut, so the power switch is not cutting \
                         its supply; park it by hand: hold the boot pin, power the camera on, then run flashrom"
@@ -611,7 +639,7 @@ impl Camera {
     }
 
     fn bootrom(&self) -> Result<String, String> {
-        if !self.state().usb_on {
+        if cfg!(feature = "usb") && !self.state().usb_on {
             return Err("USB is disconnected, and the bootrom only shows up on USB: connect it first".into());
         }
         {
@@ -621,7 +649,7 @@ impl Camera {
         }
         self.wait(OFF_FOR);
         // A device still on the bus never lost power, and would pass for the bootrom.
-        if !self.host.enumerated().is_empty() {
+        if self.enumerated() > 0 {
             let mut state = self.state();
             state.power(&self.pins, true);
             state.boot(&self.pins, false);
@@ -636,10 +664,14 @@ impl Camera {
             if let Some(outcome) = self.state().boot_outcome.take() {
                 return outcome
                     .map(|after| {
-                        format!(
-                            "the bootrom enumerated {} ms after power-on; boot pin released",
-                            after.as_millis()
-                        )
+                        if cfg!(feature = "usb") {
+                            format!(
+                                "the bootrom enumerated {} ms after power-on; boot pin released",
+                                after.as_millis()
+                            )
+                        } else {
+                            format!("boot pin held {} ms through power-on, then released", after.as_millis())
+                        }
                     })
                     .map_err(|why| format!("{why}; boot pin released"));
             }
@@ -653,6 +685,16 @@ impl Camera {
     /// camera on the backpack's supply came up in its bootrom: it only has to show up on USB.
     /// Otherwise, or if it does not, as the Enter bootrom button, with the power switch.
     fn bootrom_at_start(&self, early: bool) -> Result<String, String> {
+        #[cfg(not(feature = "usb"))]
+        if early {
+            self.wait(PARK_FOR);
+            self.state().boot(&self.pins, false);
+            return Ok(format!(
+                "the boot pin held since the backpack's bootloader, for {} s; boot pin released",
+                PARK_FOR.as_secs()
+            ));
+        }
+        #[cfg(feature = "usb")]
         if early {
             let deadline = Instant::now() + BOOTROM_WITHIN;
             while Instant::now() < deadline {
@@ -712,8 +754,12 @@ impl Camera {
         }
         if let Some(since) = state.boot_watch {
             let elapsed = since.elapsed();
-            let enumerated = !self.host.enumerated().is_empty();
-            if enumerated && elapsed < NEVER_LEFT {
+            let enumerated = self.enumerated() > 0;
+            if !cfg!(feature = "usb") && elapsed >= PARK_FOR {
+                // Nothing to watch for: by now the bootrom has given up on the flash.
+                state.boot(&self.pins, false);
+                state.boot_outcome = Some(Ok(elapsed));
+            } else if enumerated && elapsed < NEVER_LEFT {
                 let why = "the camera stayed on the USB bus through the power cut, so the power switch is not cutting its supply";
                 warn!("camera: {why}");
                 state.boot(&self.pins, false);
@@ -722,13 +768,23 @@ impl Camera {
                 info!("camera: the bootrom enumerated {} ms after power-on", elapsed.as_millis());
                 state.boot(&self.pins, false);
                 state.boot_outcome = Some(Ok(elapsed));
-            } else if elapsed >= BOOTROM_WITHIN {
+            } else if cfg!(feature = "usb") && elapsed >= BOOTROM_WITHIN {
                 let why = format!("nothing enumerated within {} s of power-on", elapsed.as_secs());
                 warn!("camera: {why} with the boot pin held");
                 state.boot(&self.pins, false);
                 state.boot_outcome = Some(Err(why));
             }
         }
+    }
+}
+
+impl Camera {
+    /// Devices on the camera's USB bus; none without USB.
+    fn enumerated(&self) -> usize {
+        #[cfg(feature = "usb")]
+        return self.host.enumerated().len();
+        #[cfg(not(feature = "usb"))]
+        0
     }
 }
 
@@ -793,6 +849,14 @@ impl Recovery {
                 return;
             }
         }
+        #[cfg(not(feature = "usb"))]
+        let _ = camera;
+        #[cfg(feature = "usb")]
+        self.recover(camera, now);
+    }
+
+    #[cfg(feature = "usb")]
+    fn recover(&mut self, camera: &Camera, now: Instant) {
         let reason = if let Some(stuck) = camera.host.stuck_for().filter(|stuck| *stuck >= STUCK_LIMIT) {
             format!("a USB control transfer has gone unanswered for {} s", stuck.as_secs())
         } else if camera.host.failed_enumerations() >= FAILED_ENUMERATIONS {

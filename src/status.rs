@@ -60,7 +60,6 @@ use esp_idf_svc::io::{EspIOError, Write};
 use esp_idf_svc::mdns::EspMdns;
 use esp_idf_svc::nvs::{EspDefaultNvsPartition, EspNvs};
 use esp_idf_svc::sys;
-use tdfu_daemon::DEFAULT_PORT;
 
 use crate::camera::{self, Action, Camera};
 use crate::console;
@@ -415,14 +414,22 @@ pub(crate) fn endpoints() -> Vec<String> {
         let ip = Ipv6Addr::from(octets);
         // A link-local address needs a zone the page cannot know.
         if !ip.is_unicast_link_local() {
-            out.push(format!("[{ip}]:{DEFAULT_PORT}"));
+            out.push(with_port(format!("[{ip}]")));
         }
     }
     let mut ip4: sys::esp_netif_ip_info_t = unsafe { core::mem::zeroed() };
     if unsafe { sys::esp_netif_get_ip_info(netif, &mut ip4) } == 0 && ip4.ip.addr != 0 {
-        out.push(format!("{}:{DEFAULT_PORT}", Ipv4Addr::from(ip4.ip.addr.to_ne_bytes())));
+        out.push(with_port(Ipv4Addr::from(ip4.ip.addr.to_ne_bytes()).to_string()));
     }
     out
+}
+
+/// An address with the dfu-remote port, where the build has the daemon.
+fn with_port(address: String) -> String {
+    match crate::DFU_PORT {
+        Some(port) => format!("{address}:{port}"),
+        None => address,
+    }
 }
 
 /// The page, `status.html` gzipped by the build: static, as everything that varies comes
@@ -440,6 +447,7 @@ const FONTS: [(&str, &[u8]); 2] = [
 /// `camera` is the power, boot pin and BOOTSEL GPIOs.
 fn info_json(hostname: &str, camera: (i32, i32, i32), wifi: bool) -> String {
     let (tx, rx) = console::pins();
+    let dfu = crate::DFU_PORT.map_or_else(|| "null".to_owned(), |port| port.to_string());
     let endpoints = endpoints().iter().map(|at| format!(r#""{}""#, json_escape(at))).collect::<Vec<_>>().join(",");
     let clip = serprog::pins().map_or_else(
         || "null".to_owned(),
@@ -451,7 +459,7 @@ fn info_json(hostname: &str, camera: (i32, i32, i32), wifi: bool) -> String {
         },
     );
     format!(
-        r#"{{"name":"{}","chip":"{}","board":"{}","version":"{}","reset":"{}","panic":{},"temp_c":{},"wifi":{wifi},"ports":{{"dfu":{DEFAULT_PORT},"console":{},"rfc2217":{},"serprog":{}}},"endpoints":[{endpoints}],"pins":{{"power":{},"boot":{},"bootsel":{},"tx":{tx},"rx":{rx},{USB_PINS},"clip":{clip}}}}}"#,
+        r#"{{"name":"{}","chip":"{}","board":"{}","version":"{}","reset":"{}","panic":{},"temp_c":{},"wifi":{wifi},"ports":{{"dfu":{dfu},"console":{},"rfc2217":{},"serprog":{}}},"endpoints":[{endpoints}],"pins":{{"power":{},"boot":{},"bootsel":{},"tx":{tx},"rx":{rx},{USB_PINS},"clip":{clip}}}}}"#,
         json_escape(hostname),
         json_escape(&chip()),
         json_escape(&board()),
@@ -536,6 +544,11 @@ fn guessed_board() -> &'static str {
 fn guessed_board() -> &'static str {
     "other"
 }
+/// The C6 build's pins are the XIAO ESP32C6's.
+#[cfg(esp32c6)]
+fn guessed_board() -> &'static str {
+    "xiao_c6"
+}
 
 /// Why the unit last started: `power-on`, or a crash, a watchdog or a brownout.
 fn reset_reason() -> &'static str {
@@ -555,10 +568,12 @@ fn reset_reason() -> &'static str {
 
 /// Where the camera's USB lands: GPIO pins on the full-speed chips, a port of its own on the
 /// P4's high-speed controller.
-#[cfg(not(esp32p4))]
+#[cfg(any(esp32s2, esp32s3))]
 const USB_PINS: &str = r#""usb_dm":19,"usb_dp":20,"usb":"GPIO19, GPIO20""#;
 #[cfg(esp32p4)]
 const USB_PINS: &str = r#""usb":"USB 2.0 HS""#;
+#[cfg(esp32c6)]
+const USB_PINS: &str = r#""usb":null"#;
 
 /// The chip ESP-IDF was built for, `esp32s3` and the like.
 fn chip() -> String {

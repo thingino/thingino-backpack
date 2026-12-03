@@ -3,7 +3,8 @@
 //! The same tdfu-daemon library a Linux host runs, served over Wi-Fi (Ethernet on the P4,
 //! which has no radio), with the camera on the OTG port driven by the ESP-IDF USB host
 //! backend. `thingino-dfu --host <backpack>` and the browser flasher's remote mode talk to it
-//! unchanged.
+//! unchanged. The ESP32-C6 has no USB host: its build (no `usb` feature) is the rest of the
+//! unit, power, boot pin, consoles and the flash programmer, without the daemon.
 
 // ldproxy, the ESP targets' linker wrapper, always says "Running ldproxy" on stderr, which
 // rustc would turn into a warning on every build.
@@ -11,23 +12,38 @@
 
 use core::sync::atomic::{AtomicPtr, Ordering};
 use core::time::Duration;
+#[cfg(feature = "usb")]
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 
 use esp_idf_svc::eventloop::EspSystemEventLoop;
+#[cfg(esp32c6)]
+use esp_idf_svc::hal::gpio::Pin;
 use esp_idf_svc::hal::peripherals::Peripherals;
 use esp_idf_svc::hal::task::thread::ThreadSpawnConfiguration;
 use esp_idf_svc::io::vfs::MountedEventfs;
 use esp_idf_svc::nvs::EspDefaultNvsPartition;
 use esp_idf_svc::sys;
 use log::{error, info, warn};
+#[cfg(feature = "usb")]
 use tdfu_daemon::auth::Auth;
+#[cfg(feature = "usb")]
 use tdfu_daemon::commands::state::{DaemonState, ReadStaging};
+#[cfg(feature = "usb")]
 use tdfu_daemon::serve::{serve, Signals};
+#[cfg(feature = "usb")]
 use tdfu_daemon::transport::{Origins, Timeouts};
-use tdfu_daemon::{listen, TokioClock, DEFAULT_PORT};
+#[cfg(feature = "usb")]
+use tdfu_daemon::{listen, TokioClock};
 
+#[cfg(feature = "usb")]
 use tdfu_usb::espidf::UsbHost;
+
+/// The dfu-remote daemon's port, in a build that has it.
+#[cfg(feature = "usb")]
+pub const DFU_PORT: Option<u16> = Some(tdfu_daemon::DEFAULT_PORT);
+#[cfg(not(feature = "usb"))]
+pub const DFU_PORT: Option<u16> = None;
 
 mod boot_hold;
 mod bootlog;
@@ -45,6 +61,7 @@ mod serprog;
 mod spi_http;
 mod status;
 mod terminal;
+#[cfg(feature = "usb")]
 mod usb;
 #[cfg(not(esp32p4))]
 mod wifi;
@@ -57,14 +74,17 @@ const NETIF_KEY: &core::ffi::CStr = eth::NETIF_KEY;
 
 /// Where the daemon would look for loaders. Deliberately empty: the client streams the
 /// loader pair with BOOTSTRAP, so nothing is stored on the unit.
+#[cfg(feature = "usb")]
 const NO_FIRMWARE_DIR: &str = "/no-loaders";
 
 /// Request payloads over this are streamed rather than held. A streamed BOOTSTRAP still
 /// holds its stage-1 image whole, so this has to cover every SPL; A1N's, the largest, is
 /// 34 KB.
+#[cfg(feature = "usb")]
 const STREAM_ABOVE: u32 = 64 * 1024;
 
 /// The daemon's deepest path, a streamed write with its verify, peaks at about 35 KB.
+#[cfg(feature = "usb")]
 const DAEMON_STACK: usize = 48 * 1024;
 
 const REPORT_EVERY: Duration = Duration::from_secs(10);
@@ -104,12 +124,25 @@ fn run() -> Result<(), String> {
     // setup portal is no network, so a firmware that ends up there goes back too.
     ota::confirm_when_reachable(|| !status::endpoints().is_empty());
     let nvs = EspDefaultNvsPartition::take().map_err(|err| err.to_string())?;
+    // The XIAO ESP32C6's RF switch: GPIO3 low powers it, GPIO14 low picks the ceramic
+    // antenna on the board over the U.FL connector.
+    #[cfg(esp32c6)]
+    {
+        let (rf_power, rf_select) = (peripherals.pins.gpio3, peripherals.pins.gpio14);
+        for pin in [i32::from(rf_power.pin()), i32::from(rf_select.pin())] {
+            camera::configure(pin, sys::gpio_mode_t_GPIO_MODE_OUTPUT, 0).map_err(|err| format!("RF switch: {err}"))?;
+        }
+    }
     // UART 1 first of all, ahead of the network: a camera on the backpack's supply is
     // already booting, and its boot log is recorded from here (src/bootlog.rs). The driver
     // keeps what comes in until the console thread starts reading.
-    #[cfg(not(esp32p4))]
+    #[cfg(any(esp32s2, esp32s3))]
     let (tx, rx) = (peripherals.pins.gpio1, peripherals.pins.gpio2);
     #[cfg(esp32p4)]
+    let (tx, rx) = (peripherals.pins.gpio22, peripherals.pins.gpio23);
+    // The XIAO ESP32C6's D4 and D5. D6 is UART0's TX, where the ROM prints at every reset,
+    // which would go to the camera's console.
+    #[cfg(esp32c6)]
     let (tx, rx) = (peripherals.pins.gpio22, peripherals.pins.gpio23);
     let uarts = console::settings(&nvs);
     bootlog::load(&nvs);
@@ -154,22 +187,29 @@ fn run() -> Result<(), String> {
     // every common board has on its edge pins: DevKitC-style boards, the XIAO ESP32S3, the
     // S3 Super Mini, the Waveshare ESP32-S3-Zero and the S2 Mini. The P4's are placeholders
     // until a board is chosen: clear of its Ethernet, console and strapping pins, and
-    // nothing more is known.
-    #[cfg(not(esp32p4))]
+    // nothing more is known. The XIAO ESP32C6's are its edge pins, D0 to D10 but D6, with
+    // the clip's CLK, DO and DI (the boot pin) on the pins marked SCK, MISO and MOSI.
+    #[cfg(any(esp32s2, esp32s3))]
     let (power, boot) = (peripherals.pins.gpio4, peripherals.pins.gpio9);
     #[cfg(esp32p4)]
     let (power, boot) = (peripherals.pins.gpio20, peripherals.pins.gpio21);
+    #[cfg(esp32c6)]
+    let (power, boot) = (peripherals.pins.gpio0, peripherals.pins.gpio18);
     // The SoC's boot select, on boards that bring it out instead of using the flash's DI.
-    #[cfg(not(esp32p4))]
+    #[cfg(any(esp32s2, esp32s3))]
     let bootsel = peripherals.pins.gpio6;
     #[cfg(esp32p4)]
     let bootsel = peripherals.pins.gpio48;
+    #[cfg(esp32c6)]
+    let bootsel = peripherals.pins.gpio1;
     // The clip on the camera's flash chip for flashrom: CS, CLK and MISO. MOSI is the boot
     // pin, on the flash's DI already. The P4's are placeholders too.
-    #[cfg(not(esp32p4))]
+    #[cfg(any(esp32s2, esp32s3))]
     let (cs, clk, miso) = (peripherals.pins.gpio5, peripherals.pins.gpio7, peripherals.pins.gpio8);
     #[cfg(esp32p4)]
     let (cs, clk, miso) = (peripherals.pins.gpio45, peripherals.pins.gpio46, peripherals.pins.gpio47);
+    #[cfg(esp32c6)]
+    let (cs, clk, miso) = (peripherals.pins.gpio2, peripherals.pins.gpio19, peripherals.pins.gpio20);
     // The flash's VCC and HOLD (pins 8 and 7), driven only while flashrom works, for a
     // backpack soldered to the camera's flash. GPIO44 is an edge pin of the XIAO, Super Mini
     // and S3-Zero, and an input from reset on, where GPIO43 carries the ROM's log. The S2
@@ -180,8 +220,15 @@ fn run() -> Result<(), String> {
     let (vcc, hold) = (peripherals.pins.gpio3, peripherals.pins.gpio40);
     #[cfg(esp32p4)]
     let (vcc, hold) = (peripherals.pins.gpio32, peripherals.pins.gpio53);
+    // GPIO17 (D7) is an input from reset, as GPIO44 is on the S3.
+    #[cfg(esp32c6)]
+    let (vcc, hold) = (peripherals.pins.gpio21, peripherals.pins.gpio17);
+    #[cfg(feature = "usb")]
     let host = UsbHost::install().map_err(|err| err.to_string())?;
+    #[cfg(feature = "usb")]
     let camera = camera::start(power, boot, bootsel, host.clone(), nvs.clone())?;
+    #[cfg(not(feature = "usb"))]
+    let camera = camera::start(power, boot, bootsel, nvs.clone())?;
     let status_nvs = nvs.clone();
     let mut lines = vec![first];
     if uarts.extras() {
@@ -202,6 +249,9 @@ fn run() -> Result<(), String> {
             console::quiet_log();
             lines.push(console::line(1, peripherals.uart0, cs, miso, uarts.bauds[1])?);
         }
+        // The C6's log is on its USB-C port, so UART0 is free.
+        #[cfg(esp32c6)]
+        lines.push(console::line(1, peripherals.uart0, cs, miso, uarts.bauds[1])?);
         #[cfg(esp32p4)]
         {
             if uarts.on[1] {
@@ -223,16 +273,34 @@ fn run() -> Result<(), String> {
 
     // The daemon's operations are deep async state machines, and a transfer blocks the
     // runtime for its duration; one thread serves one client at a time.
+    #[cfg(feature = "usb")]
     std::thread::Builder::new()
         .name("dfu-remote".into())
         .stack_size(DAEMON_STACK)
         .spawn(move || daemon(host))
         .map_err(|err| err.to_string())?;
+    // With no daemon the memory reports run on a thread of their own.
+    #[cfg(not(feature = "usb"))]
+    spawn_named(c"reports", 3072, reports)?;
     // These run for the life of the firmware, which the main task does not.
     core::mem::forget((eventfs, network, status));
     Ok(())
 }
 
+#[cfg(not(feature = "usb"))]
+fn reports() {
+    let mut reports = 0u32;
+    loop {
+        std::thread::sleep(REPORT_EVERY);
+        memory_report("periodic");
+        reports = reports.wrapping_add(1);
+        if reports.is_multiple_of(STACKS_EVERY) {
+            stacks_report();
+        }
+    }
+}
+
+#[cfg(feature = "usb")]
 fn daemon(host: UsbHost) {
     DAEMON_TASK.store(unsafe { sys::xTaskGetCurrentTaskHandle() }.cast(), Ordering::Relaxed);
     let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
@@ -252,8 +320,8 @@ fn daemon(host: UsbHost) {
             }
         });
         let addresses = [
-            SocketAddr::from((Ipv6Addr::UNSPECIFIED, DEFAULT_PORT)),
-            SocketAddr::from((Ipv4Addr::UNSPECIFIED, DEFAULT_PORT)),
+            SocketAddr::from((Ipv6Addr::UNSPECIFIED, tdfu_daemon::DEFAULT_PORT)),
+            SocketAddr::from((Ipv4Addr::UNSPECIFIED, tdfu_daemon::DEFAULT_PORT)),
         ];
         let listener = match listen::bind(&addresses) {
             Ok(listener) => listener,
@@ -387,8 +455,10 @@ fn spawn_named(
 }
 
 /// There is nothing to interrupt the daemon on the unit; power is the off switch.
+#[cfg(feature = "usb")]
 struct NoSignals;
 
+#[cfg(feature = "usb")]
 impl Signals for NoSignals {
     async fn next(&mut self) {
         core::future::pending::<()>().await;

@@ -1,6 +1,7 @@
 # thingino backpack
 
-Firmware for an ESP32-S3 (or, untested so far, an ESP32-S2 or ESP32-P4) strapped to one
+Firmware for an ESP32-S3 (or an ESP32-C6 without USB, or, untested so far, an ESP32-S2 or
+ESP32-P4) strapped to one
 thingino camera, which makes that camera flashable and debuggable over the network with
 nothing else attached:
 
@@ -33,6 +34,7 @@ images stream through it, so the default build runs without PSRAM.
 | ESP32-S3 | `./image.sh`, or `./image.sh psram`     | Wi-Fi    | full speed | in use           |
 | ESP32-S2 | `./image.sh s2`                         | Wi-Fi    | full speed | builds, untested |
 | ESP32-P4 | `./image.sh p4`                         | Ethernet | high speed | builds, untested |
+| ESP32-C6 | `./image.sh c6`                         | Wi-Fi    | none       | XIAO ESP32C6     |
 
 - **ESP32-S3:** the build needs no PSRAM and runs on every S3 module. `./image.sh psram`
   makes one that also puts octal PSRAM (N8R8, N16R8) to use; nothing needs it yet, so
@@ -47,6 +49,22 @@ images stream through it, so the default build runs without PSRAM.
   high-speed port. The camera's power, boot pin and UART are on GPIO20 to 23, picked
   without a particular board in mind. ESP-IDF 5.5 builds for P4 silicon 3.1 and later;
   `sdkconfig.esp32p4` says what earlier chips need.
+- **ESP32-C6:** no USB host, so no camera USB and no dfu-remote daemon: the build leaves
+  out the `usb` feature. Everything else works: power, boot pin, the consoles, the boot
+  log, the flash programmer (flashrom, and scriba's backpack mode) and updates. Enter
+  bootrom holds the boot pin through the power cycle for two seconds, since the bootrom
+  cannot be seen. The pins are those of the Seeed XIAO ESP32C6, on the built-in antenna;
+  its USB-C port powers it and carries the unit's own log, which leaves UART0 for a second
+  console. Reflashing it over that port: `esptool --chip esp32c6 write-flash 0x0 full.bin`.
+
+  | XIAO pin | GPIO   | Use                        | XIAO pin | GPIO   | Use                      |
+  |----------|--------|----------------------------|----------|--------|--------------------------|
+  | D0       | GPIO0  | camera power               | D6       | GPIO16 | free (the ROM's boot log)|
+  | D1       | GPIO1  | BOOTSEL                    | D7       | GPIO17 | flash HOLD               |
+  | D2       | GPIO2  | flash CS                   | D8       | GPIO19 | flash CLK                |
+  | D3       | GPIO21 | flash VCC                  | D9       | GPIO20 | flash DO                 |
+  | D4       | GPIO22 | UART TX, to the camera's RX| D10      | GPIO18 | boot pin, flash DI       |
+  | D5       | GPIO23 | UART RX, from its TX       |          |        |                          |
 
 ## Wiring
 
@@ -157,6 +175,7 @@ Cargo fetches the daemon, the DFU core and the ESP-IDF USB host backend from
 ./image.sh psram    # ESP32-S3 with octal PSRAM, images/psram/
 ./image.sh s2       # ESP32-S2, images/s2/
 ./image.sh p4       # ESP32-P4, images/p4/
+./image.sh c6       # ESP32-C6 (XIAO ESP32C6), no USB, images/c6/
 ```
 
 The first build of each compiles ESP-IDF and takes a while; each builds in a target

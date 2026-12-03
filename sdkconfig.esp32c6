@@ -1,0 +1,9 @@
+# ESP32-C6 (`./image.sh c6`), for the Seeed XIAO ESP32C6: one core at 160 MHz, 512 KB of
+# SRAM and no PSRAM. Its USB is a serial and JTAG device only, with no host, so the build
+# leaves out the camera's USB and the dfu-remote daemon (the `usb` feature).
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_160=y
+
+# With no OTG controller the USB-C port is free for the backpack's own log, which leaves
+# UART0 for a second console.
+CONFIG_ESP_CONSOLE_UART_DEFAULT=n
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y

@@ -25,12 +25,18 @@ opt-level = "z"
 [dependencies]
 log = "0.4"
 esp-idf-svc = "0.53"
-tdfu-usb = { git = "https://github.com/thingino/thingino-dfu-rs", tag = "v2.1.1" }
-tdfu-daemon = { git = "https://github.com/thingino/thingino-dfu-rs", tag = "v2.1.1" }
-tokio = { version = "1", default-features = false, features = ["rt", "net", "time", "io-util", "macros"] }
+tdfu-usb = { git = "https://github.com/thingino/thingino-dfu-rs", tag = "v2.1.1", optional = true }
+tdfu-daemon = { git = "https://github.com/thingino/thingino-dfu-rs", tag = "v2.1.1", optional = true }
+tokio = { version = "1", default-features = false, features = ["rt", "net", "time", "io-util", "macros"], optional = true }
 # The USB backend and the daemon log through tracing; with no subscriber installed, its
 # `log` feature hands their events to the ESP logger.
 tracing = { version = "0.1", default-features = false, features = ["std", "log"] }
+
+[features]
+default = ["usb"]
+# The camera's USB: the host port, entering the bootrom by watching for it, and the
+# dfu-remote daemon. The ESP32-C6 has no USB host, and builds without it (`image.sh c6`).
+usb = ["dep:tdfu-usb", "dep:tdfu-daemon", "dep:tokio"]
 
 [build-dependencies]
 embuild = "0.33"
