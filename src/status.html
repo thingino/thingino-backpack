@@ -302,6 +302,11 @@ footer .v { color: var(--ink2); }
     <span class="help" id="tx-help">The most the radio transmits at.</span>
   </div>
   <div class="setting">
+    <span class="name">Change network</span>
+    <span class="row"><input id="wifi-new-ssid" placeholder="Network name" autocomplete="off" spellcheck="false"><input id="wifi-new-pass" type="password" placeholder="Password" autocomplete="new-password"><button id="wifi-change">Join</button></span>
+    <span class="help">Restarts and joins this network. If it gives the backpack no address within 45 s, the backpack goes back to the network it is on now. On another network it has another address: find it by name, or in that router.</span>
+  </div>
+  <div class="setting">
     <span class="name">Forget this network</span>
     <button class="danger" id="wifi-reset">Reset Wi-Fi</button>
     <span class="help">Erases the saved network and restarts into the setup portal, an open access point.</span>
@@ -840,6 +845,13 @@ for (const el of document.querySelectorAll('[data-flash]')) {
   };
 }
 $('tx-set').onclick = () => act('/api/wifi?tx_dbm=' + $('tx-power').value);
+$('wifi-change').onclick = async () => {
+  const ssid = $('wifi-new-ssid').value, pass = $('wifi-new-pass').value;
+  if (!ssid) { toast('Enter the network name', true); return; }
+  if (!confirm('Restart and join ' + ssid + '? If it does not work within 45 s, the backpack comes back on the network it is on now.')) return;
+  const r = await call('/api/wifi-change', 'POST', new URLSearchParams({ ssid, pass }).toString());
+  if (r.ok) { toast(r.message); $('wifi-new-pass').value = ''; } else toast(r.error || 'Failed', true);
+};
 $('wifi-reset').onclick = () => {
   if (confirm('Forget the Wi-Fi network and restart into the setup portal?')) act('/api/wifi-reset');
 };

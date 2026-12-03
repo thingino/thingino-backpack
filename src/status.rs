@@ -40,6 +40,9 @@
 //!   signal strength, SSID and channel, as JSON.
 //! * `POST /api/wifi?tx_dbm=<dBm>`, on the Wi-Fi builds: caps the TX power, 2 to 20 dBm, now
 //!   and on every boot after. Same answers as the camera's.
+//! * `POST /api/wifi-change`, on the Wi-Fi builds, a form body `ssid=<name>&pass=<passphrase>`:
+//!   restarts to join that network, and goes back to the one in use if it gives no address
+//!   within 45 s (see [`crate::wifi`]). Same answers.
 //! * `POST /api/wifi-reset`, on the Wi-Fi builds: forgets the network, the hostname and the
 //!   TX power, and restarts into the setup portal. Same answers.
 //! * `GET /api/ota`: the running firmware's version, its OTA slot and whether it is confirmed.
@@ -68,6 +71,8 @@ use crate::serprog;
 
 /// What the page changes on the Wi-Fi builds. The closures answer what to tell the user.
 pub struct Wifi {
+    /// Restarts to join another network, on trial: the one in use comes back if it fails.
+    pub change: Box<dyn Fn(&str, &str) -> Result<String, String> + Send + Sync + 'static>,
     /// Forgets the network, the hostname and the TX power, and restarts into the setup
     /// portal.
     pub reset: Box<dyn Fn() -> Result<String, String> + Send + Sync + 'static>,
@@ -213,6 +218,7 @@ pub fn start(hostname: &str, camera: Arc<Camera>, wifi: Option<Wifi>, nvs: EspDe
         })
         .map_err(|err| format!("status page: {err}"))?;
     if let Some(Wifi {
+        change,
         reset,
         set_tx_power,
         tx_power,
@@ -220,6 +226,22 @@ pub fn start(hostname: &str, camera: Arc<Camera>, wifi: Option<Wifi>, nvs: EspDe
         link,
     }) = wifi
     {
+        server
+            .fn_handler("/api/wifi-change", Method::Post, move |mut req: Request<&mut EspHttpConnection<'_>>| {
+                let mut body = [0u8; 512];
+                let mut len = 0;
+                while len < body.len() {
+                    match req.read(&mut body[len..]) {
+                        Ok(0) => break,
+                        Ok(n) => len += n,
+                        Err(err) => return json(req, &answer(Err(format!("reading the form: {err:?}")))),
+                    }
+                }
+                let form = crate::pairs(&String::from_utf8_lossy(&body[..len]));
+                let field = |key: &str| form.iter().find(|(name, _)| name == key).map_or("", |(_, value)| value.as_str());
+                json(req, &answer(change(field("ssid"), field("pass"))))
+            })
+            .map_err(|err| format!("status page: {err}"))?;
         server
             .fn_handler("/api/wifi-reset", Method::Post, move |req: Request<&mut EspHttpConnection<'_>>| {
                 json(req, &answer(reset()))

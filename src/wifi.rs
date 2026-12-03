@@ -4,11 +4,16 @@
 //! something calls `esp_wifi_connect` again, and the unit once stayed off the network for
 //! good after a brief outage. Every loss, a failed first join included, schedules another
 //! attempt, backing off from one second to thirty.
+//!
+//! A network changed from the status page is on trial: the one before is kept, and if the
+//! new one gives no address within [`TRIAL_FOR`] of the radio starting, the old one is put
+//! back and the unit restarts onto it, so a mistyped password does not strand it.
 
 use core::ops::RangeInclusive;
 use core::time::Duration;
 use std::ffi::CString;
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
@@ -48,6 +53,16 @@ const SSID: &str = "ssid";
 const SECRET: &str = "passwd";
 const HOSTNAME: &str = "hostname";
 const TX_POWER: &str = "tx_power";
+/// Set while the saved network is on trial, with the one it replaced kept beside it.
+const TRIAL: &str = "trial";
+const OLD_SSID: &str = "old_ssid";
+const OLD_SECRET: &str = "old_passwd";
+
+/// How long a network on trial has to give the unit an address.
+const TRIAL_FOR: Duration = Duration::from_secs(45);
+
+/// The station has an address: the network it joined works.
+static REACHED: AtomicBool = AtomicBool::new(false);
 
 /// The TX power caps ESP-IDF takes, in its quarter-dBm: 2 to 20 dBm.
 const TX_POWER_RANGE: RangeInclusive<i8> = 8..=80;
@@ -93,11 +108,84 @@ pub fn store(nvs: &EspDefaultNvsPartition, ssid: &str, secret: &str, hostname: O
     Ok(())
 }
 
+/// Checks a network as the cameras' `save_config` does, answering the secret to save: a
+/// 64-hex-digit PSK as it is, a passphrase of 8 to 63 characters, or nothing for an open
+/// network.
+pub fn check(ssid: &str, pass: &str) -> Result<String, String> {
+    if ssid.is_empty() {
+        return Err("Enter the network name.".to_owned());
+    }
+    if ssid.len() > 32 {
+        return Err("A network name is at most 32 bytes.".to_owned());
+    }
+    let is_psk = pass.len() == 64 && pass.bytes().all(|byte| byte.is_ascii_hexdigit());
+    if !(pass.is_empty() || (8..=63).contains(&pass.len()) || is_psk) {
+        return Err("A WPA passphrase is 8 to 63 characters.".to_owned());
+    }
+    Ok(pass.to_owned())
+}
+
+/// Puts a new network on trial and restarts to join it, keeping the one in use to go back
+/// to; answers what to tell the user.
+pub fn change(nvs: &EspDefaultNvsPartition, ssid: &str, pass: &str) -> Result<String, String> {
+    let secret = check(ssid, pass)?;
+    let current = saved(nvs)?.ok_or("no network is saved")?;
+    let store = EspNvs::new(nvs.clone(), NAMESPACE, true).map_err(|err| format!("opening NVS: {err}"))?;
+    store.set_str(OLD_SSID, &current.ssid).map_err(|err| err.to_string())?;
+    store.set_str(OLD_SECRET, &current.secret).map_err(|err| err.to_string())?;
+    store.set_u8(TRIAL, 1).map_err(|err| err.to_string())?;
+    store.set_str(SSID, ssid).map_err(|err| err.to_string())?;
+    store.set_str(SECRET, &secret).map_err(|err| err.to_string())?;
+    info!("wifi: trying {ssid}, back to {} if it gives no address", current.ssid);
+    crate::restart_soon();
+    Ok(format!(
+        "restarting to join {ssid}; if it gives no address within {} s, the backpack goes back to {}",
+        TRIAL_FOR.as_secs(),
+        current.ssid
+    ))
+}
+
+/// Ends a trial: keeps the new network if it gave an address, or puts the old one back and
+/// restarts onto it.
+fn judge_trial(nvs: &EspDefaultNvsPartition) {
+    let until = std::time::Instant::now() + TRIAL_FOR;
+    while std::time::Instant::now() < until && !REACHED.load(Ordering::Relaxed) {
+        thread::sleep(Duration::from_millis(250));
+    }
+    let store = match EspNvs::new(nvs.clone(), NAMESPACE, true) {
+        Ok(store) => store,
+        Err(err) => return warn!("wifi: ending the trial: opening NVS: {err}"),
+    };
+    let mut buf = [0u8; 100];
+    let old = |key: &str, buf: &mut [u8]| store.get_str(key, buf).ok().flatten().map(str::to_owned);
+    let (old_ssid, old_secret) = (old(OLD_SSID, &mut buf), old(OLD_SECRET, &mut [0u8; 100]));
+    let kept = REACHED.load(Ordering::Relaxed);
+    if !kept {
+        match (&old_ssid, &old_secret) {
+            (Some(ssid), Some(secret)) => {
+                warn!("wifi: no address within {} s; going back to {ssid}", TRIAL_FOR.as_secs());
+                if let Err(err) = store.set_str(SSID, ssid).and_then(|()| store.set_str(SECRET, secret)) {
+                    warn!("wifi: putting the old network back: {err}");
+                }
+            }
+            _ => warn!("wifi: no address within {} s, and no network to go back to", TRIAL_FOR.as_secs()),
+        }
+    } else {
+        info!("wifi: the new network works; keeping it");
+    }
+    for key in [TRIAL, OLD_SSID, OLD_SECRET] {
+        let _ = store.remove(key);
+    }
+    if !kept && old_ssid.is_some() {
+        crate::restart_soon();
+    }
+}
+
 /// Forgets the network, the hostname and the TX power, so the next boot opens the setup
 /// portal at full power.
 pub fn forget(nvs: &EspDefaultNvsPartition) -> Result<(), String> {
     let store = EspNvs::new(nvs.clone(), NAMESPACE, true).map_err(|err| format!("opening NVS: {err}"))?;
-    for key in [SSID, SECRET, HOSTNAME, TX_POWER] {
+    for key in [SSID, SECRET, HOSTNAME, TX_POWER, TRIAL, OLD_SSID, OLD_SECRET] {
         store.remove(key).map_err(|err| err.to_string())?;
     }
     Ok(())
@@ -202,6 +290,11 @@ pub fn join(
         warn!("wifi: reading the TX power setting: {err}");
         None
     });
+    let on_trial = EspNvs::new(nvs.clone(), NAMESPACE, true)
+        .ok()
+        .and_then(|store| store.get_u8(TRIAL).ok().flatten())
+        == Some(1);
+    let judge = nvs.clone();
     let driver = WifiDriver::new(modem, sysloop.clone(), Some(nvs)).map_err(|err| err.to_string())?;
     let sta = EspNetif::new_with_conf(&sta_configuration()).map_err(|err| err.to_string())?;
     let ap = EspNetif::new(NetifStack::Ap).map_err(|err| err.to_string())?;
@@ -244,6 +337,9 @@ pub fn join(
     let netif = wifi.sta_netif().handle() as usize;
     crate::spawn_named(c"rejoin", 4096, move || stay_joined(&ssid, netif, received))?;
     wifi.start().map_err(|err| err.to_string())?;
+    if on_trial {
+        crate::spawn_named(c"wifi-trial", 4096, move || judge_trial(&judge))?;
+    }
     // Every DFU block is a request/response pair; modem sleep adds 100 ms stalls to each.
     unsafe { sys::esp_wifi_set_ps(sys::wifi_ps_type_t_WIFI_PS_NONE) };
     // The cap takes only once the radio is started.
@@ -294,7 +390,10 @@ fn stay_joined(ssid: &str, netif: usize, changes: Receiver<Change>) {
                 wait = (wait * 2).min(LONGEST_RETRY);
                 attempt(delay, &mut wait);
             }
-            Change::Address(address) => info!("wifi: address {address}"),
+            Change::Address(address) => {
+                info!("wifi: address {address}");
+                REACHED.store(true, Ordering::Relaxed);
+            }
         }
     }
 }

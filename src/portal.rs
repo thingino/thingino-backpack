@@ -347,23 +347,10 @@ fn save(nvs: &EspDefaultNvsPartition, form: &[(String, String)]) -> Result<(), S
         return Err("The backpack joins a network; it cannot be its own access point.".to_owned());
     }
     let ssid = field("wlan_ssid").unwrap_or_default();
-    if ssid.is_empty() {
-        return Err("Enter the network name.".to_owned());
-    }
-    if ssid.len() > 32 {
-        return Err("A network name is at most 32 bytes.".to_owned());
-    }
-    let is_psk = |key: &str| key.len() == 64 && key.bytes().all(|byte| byte.is_ascii_hexdigit());
     let secret = match field("wlan_psk").filter(|psk| !psk.is_empty()) {
-        Some(psk) if is_psk(psk) => psk,
+        Some(psk) if psk.len() == 64 => wifi::check(ssid, psk)?,
         Some(_) => return Err("wlan_psk must be 64 hex characters".to_owned()),
-        None => {
-            let pass = field("wlan_pass").unwrap_or_default();
-            if !(pass.is_empty() || (8..=63).contains(&pass.len()) || is_psk(pass)) {
-                return Err("A WPA passphrase is 8 to 63 characters.".to_owned());
-            }
-            pass
-        }
+        None => wifi::check(ssid, field("wlan_pass").unwrap_or_default())?,
     };
     let hostname = field("hostname").map(str::trim).filter(|name| !name.is_empty());
     if let Some(name) = hostname {
@@ -378,7 +365,7 @@ fn save(nvs: &EspDefaultNvsPartition, form: &[(String, String)]) -> Result<(), S
             return Err("A hostname is at most 32 characters.".to_owned());
         }
     }
-    wifi::store(nvs, ssid, secret, hostname)?;
+    wifi::store(nvs, ssid, &secret, hostname)?;
     info!("portal: saved {ssid}; restarting to join it");
     Ok(())
 }

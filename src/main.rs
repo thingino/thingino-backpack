@@ -163,8 +163,9 @@ fn run() -> Result<(), String> {
             return portal::run(peripherals.modem, sysloop, nvs.clone()).map(|never| match never {});
         };
         let hostname = saved.hostname.clone();
-        let (forget, store) = (nvs.clone(), nvs.clone());
+        let (forget, store, change) = (nvs.clone(), nvs.clone(), nvs.clone());
         let settings = status::Wifi {
+            change: Box::new(move |ssid, pass| wifi::change(&change, ssid, pass)),
             reset: Box::new(move || {
                 wifi::forget(&forget)?;
                 restart_soon();
