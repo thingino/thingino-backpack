@@ -296,9 +296,8 @@ pub fn line(
     UART_PORTS[index].store(i32::try_from(uart.port()).unwrap_or(-1), Ordering::SeqCst);
     TX_PINS[index].store(tx_pin, Ordering::SeqCst);
     apply_tx();
-    // ESP-IDF registers /dev/uart with a UART console; the C6's is on USB.
-    #[cfg(esp32c6)]
-    {
+    // ESP-IDF registers /dev/uart only with its console on a UART; the C6's is on USB.
+    if i64::from(sys::CONFIG_ESP_CONSOLE_UART_NUM) < 0 {
         static REGISTERED: std::sync::Once = std::sync::Once::new();
         // SAFETY: registers ESP-IDF's UART file system, once.
         REGISTERED.call_once(|| unsafe { sys::uart_vfs_dev_register() });
