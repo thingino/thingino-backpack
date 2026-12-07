@@ -3,6 +3,7 @@
 //! `addr2line` against the build's ELF turns into a line. Kept in RTC memory, which a
 //! software reset leaves alone, until the power goes; the last failed allocation too.
 
+#[cfg_attr(raw_panic, allow(unused_imports))]
 use core::ffi::{c_char, c_int, c_void, CStr};
 use core::fmt::Write as _;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -22,6 +23,7 @@ static mut LAST_ALLOC_FAILURE: [u8; 96] = [0; 96];
 static RUST_PANIC: AtomicBool = AtomicBool::new(false);
 
 /// ESP-IDF's `panic_info_t` (esp_private/panic_internal.h), up to the fields read here.
+#[cfg(not(raw_panic))]
 #[repr(C)]
 struct PanicInfo {
     core: c_int,
@@ -33,12 +35,14 @@ struct PanicInfo {
     addr: *const c_void,
 }
 
+#[cfg(not(raw_panic))]
 unsafe extern "C" {
     fn __real_esp_panic_handler(info: *mut PanicInfo);
 }
 
 /// Every crash goes through ESP-IDF's panic handler; `-Wl,--wrap` (build.rs) puts this in
 /// front of it.
+#[cfg(not(raw_panic))]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn __wrap_esp_panic_handler(info: *mut PanicInfo) {
     if !RUST_PANIC.load(Ordering::Relaxed) {
