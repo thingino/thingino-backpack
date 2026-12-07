@@ -1,6 +1,6 @@
 # thingino backpack
 
-Firmware for an ESP32-S3 (or an ESP32-C6 without USB, or, untested so far, an ESP32-S2 or
+Firmware for an ESP32-S3 (or an ESP32-S2, an ESP32-C6 without USB, or, untested so far, an
 ESP32-P4) strapped to one
 thingino camera, which makes that camera flashable and debuggable over the network with
 nothing else attached:
@@ -32,7 +32,7 @@ images stream through it, so the default build runs without PSRAM.
 | Chip     | Build                                   | Network  | Camera USB | Status           |
 |----------|-----------------------------------------|----------|------------|------------------|
 | ESP32-S3 | `./image.sh`, or `./image.sh psram`     | Wi-Fi    | full speed | in use           |
-| ESP32-S2 | `./image.sh s2`                         | Wi-Fi    | full speed | builds, untested |
+| ESP32-S2 | `./image.sh s2`                         | Wi-Fi    | full speed | S2FNR2, no camera yet |
 | ESP32-P4 | `./image.sh p4`                         | Ethernet | high speed | builds, untested |
 | ESP32-C6 | `./image.sh c6`                         | Wi-Fi    | none       | XIAO ESP32C6     |
 
@@ -40,8 +40,11 @@ images stream through it, so the default build runs without PSRAM.
   makes one that also puts octal PSRAM (N8R8, N16R8) to use; nothing needs it yet, so
   releases leave it out.
 - **ESP32-S2:** one core and 320 KB of SRAM, which does not hold a bootstrap next to Wi-Fi,
-  so the build is for modules with PSRAM (quad, like the 2 MB of an S2FN4R2). On boards
-  whose only USB port is the native one, that port is the camera's.
+  so the build is for modules with PSRAM (quad, like the 2 MB of an S2FN4R2), and puts all
+  it can there: the heap, Wi-Fi's buffers and the daemon's stack. On boards whose only USB
+  port is the native one, that port is the camera's. The S2's Wi-Fi draws more than a weak
+  supply holds up: at full TX power one unit browned out at boot and reset silently under
+  load, stable from 15 dBm down (Settings > Wi-Fi > TX power), or on a stiffer 5 V.
 - **ESP32-P4:** no radio, so the unit is on Ethernet: the chip's EMAC with an IP101 PHY on
   ESP-IDF's P4 default pins, which are those of Espressif's P4 Function EV board
   (`src/eth.rs`). Addresses come by DHCPv4 and SLAAC, there is no setup portal, and the

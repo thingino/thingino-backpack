@@ -21,6 +21,8 @@ use esp_idf_svc::eventloop::EspSystemEventLoop;
 use esp_idf_svc::hal::gpio::Pin;
 use esp_idf_svc::hal::peripherals::Peripherals;
 use esp_idf_svc::hal::task::thread::ThreadSpawnConfiguration;
+#[cfg(esp32s2)]
+use esp_idf_svc::hal::task::thread::MallocCap;
 use esp_idf_svc::io::vfs::MountedEventfs;
 use esp_idf_svc::nvs::EspDefaultNvsPartition;
 use esp_idf_svc::sys;
@@ -274,12 +276,28 @@ fn run() -> Result<(), String> {
 
     // The daemon's operations are deep async state machines, and a transfer blocks the
     // runtime for its duration; one thread serves one client at a time.
+    // The S2's internal RAM, about 50 KB free once Wi-Fi is up, cannot hold the daemon's
+    // stack: it goes in PSRAM, which no flash write needs while the daemon runs.
+    #[cfg(esp32s2)]
+    ThreadSpawnConfiguration {
+        name: Some(c"dfu-remote"),
+        stack_alloc_caps: MallocCap::Spiram | MallocCap::Cap8bit,
+        ..Default::default()
+    }
+    .set()
+    .map_err(|err| err.to_string())?;
+    // Without it the rest of the unit still works, and stays reachable to say why.
     #[cfg(feature = "usb")]
-    std::thread::Builder::new()
+    if let Err(err) = std::thread::Builder::new()
         .name("dfu-remote".into())
         .stack_size(DAEMON_STACK)
         .spawn(move || daemon(host))
-        .map_err(|err| err.to_string())?;
+    {
+        error!("dfu-remote: no {} KB stack for it: {err}", DAEMON_STACK / 1024);
+        memory_report("without the daemon");
+    }
+    #[cfg(esp32s2)]
+    ThreadSpawnConfiguration::default().set().map_err(|err| err.to_string())?;
     // With no daemon the memory reports run on a thread of their own.
     #[cfg(not(feature = "usb"))]
     spawn_named(c"reports", 3072, reports)?;
