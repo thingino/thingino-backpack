@@ -6,8 +6,11 @@
 //! [`crate::camera::Camera::lines`]), and up to two more for the camera's other chips, a
 //! battery or motor MCU, a Wi-Fi chip, raw on the ports after [`PORT`]. The extras take the
 //! flash clip's pins, so the flash programmer is off while either is on; on the S3 the second
-//! takes UART0 and with it the backpack's own log. One client at a time per UART: a new
-//! connection takes it over, so a client that vanished without closing never locks it. With
+//! takes UART0 and with it the backpack's own log. Up to [`MAX_CLIENTS`] clients share a UART,
+//! the status page's terminal, socat and an agent alike: each gets all of its output, and
+//! what any of them sends goes to it. One more takes the place of the oldest, so a client that
+//! vanished without closing never locks it out. RFC 2217 sets the baud rate and drives the
+//! camera's lines, so it has one client at a time: a new one takes over from the last. With
 //! no client connected, a UART's output is read and dropped.
 //!
 //! Which UARTs are on, their names and their baud rates are settings, kept in NVS. Turning
@@ -69,8 +72,19 @@ const FIRST_RX_RING: usize = 8192;
 const INPUT_CHUNK: usize = 128;
 
 /// A client that takes no output for this long is dropped rather than left to stall the
-/// console.
+/// console, and the other clients with it.
 const SEND_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Clients sharing one UART.
+pub const MAX_CLIENTS: usize = 4;
+
+/// How many clients each UART has, for the status page.
+static CLIENTS: [AtomicU32; 3] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
+
+/// How many clients UART `line` has now.
+pub fn clients(line: usize) -> u32 {
+    CLIENTS.get(line).map_or(0, |count| count.load(Ordering::Relaxed))
+}
 
 /// The console thread's FreeRTOS handle, for the memory report's stack high-water mark.
 pub static TASK: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(core::ptr::null_mut());
@@ -192,13 +206,14 @@ pub fn json() -> String {
     let uarts: Vec<String> = (0..LINES)
         .map(|line| {
             format!(
-                r#"{{"on":{},"name":"{}","baud":{},"tx":{},"rx":{},"port":{}}}"#,
+                r#"{{"on":{},"name":"{}","baud":{},"tx":{},"rx":{},"port":{},"clients":{}}}"#,
                 settings.on[line],
                 settings.names[line].replace('\\', "\\\\").replace('"', "\\\""),
                 settings.bauds[line],
                 PINS[line].0,
                 PINS[line].1,
-                PORT + line as u16
+                PORT + line as u16,
+                clients(line)
             )
         })
         .collect();
@@ -324,11 +339,12 @@ pub fn start(lines: Vec<Line>, camera: Arc<Camera>) -> Result<(), String> {
             line.uart.port(),
             if rfc2217.is_some() { format!(", RFC 2217 on {RFC2217_PORT}") } else { String::new() }
         );
-        consoles.push(Console { line, raw, rfc2217, client: None });
+        consoles.push(Console { line, raw, rfc2217, clients: Vec::new() });
     }
     std::thread::Builder::new()
         .name("console".into())
-        .stack_size(5 * 1024)
+        // Several clients, each formatted into the log as it comes and goes.
+        .stack_size(8 * 1024)
         .spawn(move || {
             TASK.store(unsafe { sys::xTaskGetCurrentTaskHandle() }.cast(), Ordering::Relaxed);
             serve(&mut consoles, &camera);
@@ -342,11 +358,13 @@ struct Console {
     raw: TcpListener,
     /// UART 1's alone.
     rfc2217: Option<TcpListener>,
-    client: Option<Client>,
+    /// Oldest first.
+    clients: Vec<Client>,
 }
 
 struct Client {
     stream: TcpStream,
+    peer: SocketAddr,
     /// The telnet session of an RFC 2217 client; a raw client has none.
     session: Option<Session>,
 }
@@ -356,16 +374,18 @@ fn serve(consoles: &mut [Console], camera: &Camera) -> ! {
     let mut input = [0u8; INPUT_CHUNK];
     let mut data = Vec::with_capacity(INPUT_CHUNK);
     let mut reply = Vec::with_capacity(64);
-    let mut fds = Vec::with_capacity(consoles.len() * 4);
+    let mut fds = Vec::with_capacity(consoles.len() * (3 + MAX_CLIENTS));
     loop {
-        // Four descriptors per console, in this order; a missing one is -1, which poll()
-        // skips.
+        // Per console, in this order: the UART, its two listeners (a missing one is -1,
+        // which poll() skips), then a slot for every possible client.
         fds.clear();
         for console in consoles.iter() {
             fds.push(waiting_for_input(console.line.ready.as_raw_fd()));
-            fds.push(waiting_for_input(console.client.as_ref().map_or(-1, |client| client.stream.as_raw_fd())));
             fds.push(waiting_for_input(console.raw.as_raw_fd()));
             fds.push(waiting_for_input(console.rfc2217.as_ref().map_or(-1, AsRawFd::as_raw_fd)));
+            for at in 0..MAX_CLIENTS {
+                fds.push(waiting_for_input(console.clients.get(at).map_or(-1, |client| client.stream.as_raw_fd())));
+            }
         }
         if unsafe { sys::poll(fds.as_mut_ptr(), fds.len() as sys::nfds_t, -1) } < 0 {
             warn!("console: poll: {}", io::Error::last_os_error());
@@ -373,8 +393,9 @@ fn serve(consoles: &mut [Console], camera: &Camera) -> ! {
             continue;
         }
         let mut progressed = false;
-        for (console, ready) in consoles.iter_mut().zip(fds.chunks(4)) {
+        for (console, ready) in consoles.iter_mut().zip(fds.chunks(3 + MAX_CLIENTS)) {
             progressed |= serve_one(console, ready, camera, &mut output, &mut input, &mut data, &mut reply);
+            CLIENTS[console.line.index].store(console.clients.len() as u32, Ordering::Relaxed);
         }
         // A descriptor poll() keeps reporting while nothing can be done with it would
         // otherwise spin this thread and starve the idle task.
@@ -394,10 +415,13 @@ fn serve_one(
     data: &mut Vec<u8>,
     reply: &mut Vec<u8>,
 ) -> bool {
-    let Console { line, raw, rfc2217, client } = console;
+    let Console { line, raw, rfc2217, clients } = console;
     let uart = &line.uart;
     let index = line.index;
     let mut progressed = false;
+    // Clients to drop at the end of the round, by index; the polled slots stay in step until
+    // then.
+    let mut gone = [false; MAX_CLIENTS];
 
     if ready[0].revents != 0 {
         // A UART can report itself readable with nothing to read: a line held low, as by
@@ -408,54 +432,60 @@ fn serve_one(
             if index == 0 {
                 crate::bootlog::feed(&output[..read]);
             }
-            if let Some(active) = client.as_mut() {
+            for (at, active) in clients.iter_mut().enumerate() {
                 if let Err(err) = send(active, &output[..read]) {
-                    info!("console {}: client dropped ({err})", index + 1);
-                    end(client.take(), line, camera);
+                    info!("console {}: {} dropped ({err})", index + 1, active.peer);
+                    gone[at] = true;
                 }
             }
         }
     }
 
-    if ready[1].revents != 0 {
-        if let Some(active) = client.as_mut() {
-            progressed = true;
-            match active.stream.read(input) {
-                Ok(0) => {
-                    info!("console {}: client left", index + 1);
-                    end(client.take(), line, camera);
-                }
-                Ok(read) => {
-                    let bytes = &input[..read];
-                    let to_uart = if let Some(session) = active.session.as_mut() {
-                        data.clear();
-                        reply.clear();
-                        session.input(bytes, data, reply, &mut UartPort { uart, camera });
-                        if !reply.is_empty() && active.stream.write_all(reply).is_err() {
-                            info!("console {}: client dropped while answering", index + 1);
-                            end(client.take(), line, camera);
-                            return true;
-                        }
-                        &data[..]
-                    } else {
-                        bytes
-                    };
-                    if !to_uart.is_empty() {
-                        if let Err(err) = uart.write(to_uart) {
-                            warn!("console {}: UART write: {err}", index + 1);
-                        }
+    for (at, active) in clients.iter_mut().enumerate() {
+        if gone[at] || ready[3 + at].revents == 0 {
+            continue;
+        }
+        progressed = true;
+        match active.stream.read(input) {
+            Ok(0) => {
+                info!("console {}: {} left", index + 1, active.peer);
+                gone[at] = true;
+            }
+            Ok(read) => {
+                let bytes = &input[..read];
+                let to_uart = if let Some(session) = active.session.as_mut() {
+                    data.clear();
+                    reply.clear();
+                    session.input(bytes, data, reply, &mut UartPort { uart, camera });
+                    if !reply.is_empty() && active.stream.write_all(reply).is_err() {
+                        info!("console {}: {} dropped while answering", index + 1, active.peer);
+                        gone[at] = true;
+                        continue;
+                    }
+                    &data[..]
+                } else {
+                    bytes
+                };
+                if !to_uart.is_empty() {
+                    if let Err(err) = uart.write(to_uart) {
+                        warn!("console {}: UART write: {err}", index + 1);
                     }
                 }
-                Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {}
-                Err(err) => {
-                    info!("console {}: client dropped ({err})", index + 1);
-                    end(client.take(), line, camera);
-                }
+            }
+            Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {}
+            Err(err) => {
+                info!("console {}: {} dropped ({err})", index + 1, active.peer);
+                gone[at] = true;
             }
         }
     }
+    for at in (0..clients.len()).rev() {
+        if gone[at] {
+            end(clients.remove(at), line, camera);
+        }
+    }
 
-    for (listener, telnet, at) in [(Some(&*raw), false, 2), (rfc2217.as_ref(), true, 3)] {
+    for (listener, telnet, at) in [(Some(&*raw), false, 1), (rfc2217.as_ref(), true, 2)] {
         let Some(listener) = listener else {
             continue;
         };
@@ -465,14 +495,29 @@ fn serve_one(
         progressed = true;
         match listener.accept() {
             Ok((stream, peer)) => {
-                if let Some(mut old) = client.take() {
-                    let _ = send(&mut old, format!("\r\n[console taken over by {peer}]\r\n").as_bytes());
-                    info!("console {}: {peer} takes over", index + 1);
-                    end(Some(old), line, camera);
+                // RFC 2217 drives the UART's settings and the camera's lines: one such client.
+                // Otherwise the oldest client makes room when the UART is full.
+                let replaced = if telnet {
+                    clients.iter().position(|client| client.session.is_some())
                 } else {
-                    info!("console {}: {peer} connected{}", index + 1, if telnet { " (RFC 2217)" } else { "" });
+                    (clients.len() >= MAX_CLIENTS).then_some(0)
+                };
+                if let Some(old) = replaced.or_else(|| (clients.len() >= MAX_CLIENTS).then_some(0)) {
+                    let mut old = clients.remove(old);
+                    let _ = send(&mut old, format!("\r\n[console taken over by {peer}]\r\n").as_bytes());
+                    info!("console {}: {peer} takes over from {}", index + 1, old.peer);
+                    end(old, line, camera);
+                } else {
+                    info!(
+                        "console {}: {peer} connected{}, {} client(s)",
+                        index + 1,
+                        if telnet { " (RFC 2217)" } else { "" },
+                        clients.len() + 1
+                    );
                 }
-                *client = connect(stream, peer, telnet);
+                if let Some(client) = connect(stream, peer, telnet) {
+                    clients.push(client);
+                }
             }
             Err(err) => warn!("console {}: accept: {err}", index + 1),
         }
@@ -494,7 +539,7 @@ fn connect(mut stream: TcpStream, peer: SocketAddr, telnet: bool) -> Option<Clie
     } else {
         None
     };
-    Some(Client { stream, session })
+    Some(Client { stream, peer, session })
 }
 
 /// A UART's bytes to the client; an RFC 2217 client gets 0xFF doubled, as telnet frames it.
@@ -513,8 +558,8 @@ fn send(client: &mut Client, bytes: &[u8]) -> io::Result<()> {
 
 /// What an RFC 2217 client leaves behind is undone: the lines go idle, a break ends, and the
 /// UART is back at its own baud rate and 8N1 for whoever comes next.
-fn end(client: Option<Client>, line: &Line, camera: &Camera) {
-    let Some(session) = client.and_then(|client| client.session) else {
+fn end(client: Client, line: &Line, camera: &Camera) {
+    let Some(session) = client.session else {
         return;
     };
     let uart = &line.uart;

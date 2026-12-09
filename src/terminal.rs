@@ -2,7 +2,7 @@
 //! `/api/console/1` and `/api/console/2` for the others.
 //!
 //! Each session is an ordinary console client, a loopback connection to that UART's raw
-//! port, so it takes the console over from socat and is taken over by it the same way. The
+//! port, so it shares the console with socat and the other clients. The
 //! camera's output goes to the page as binary frames, and what the page sends goes to the
 //! camera. When the console connection ends, the page gets a text frame saying why.
 //!

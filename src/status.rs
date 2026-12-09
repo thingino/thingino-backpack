@@ -22,8 +22,8 @@
 //! * `POST /api/uarts?uart=<0 to 2>&on=0|1`, `&name=<name>` or `&baud=<rate>`: turns UART 2 or 3
 //!   on or off (a restart), names a UART, or sets its baud rate, now and on every boot after.
 //! * `GET /api/camera`: power, boot pin, USB devices enumerated and their VID:PID, how
-//!   long a USB transfer has gone unanswered, power cycles done for recovery, and BOOTSEL's
-//!   sense, as JSON.
+//!   long a USB transfer has gone unanswered, power cycles done for recovery, BOOTSEL's
+//!   sense, and how many clients each UART's console has (`console`), as JSON.
 //! * `POST /api/camera?action=<action>`: one of [`Action::NAMES`]; answers
 //!   `{"ok":true,"message":...}` or `{"ok":false,"error":...}`.
 //! * `POST /api/camera?startup=bootrom` or `normal`: whether the camera enters its bootrom
@@ -605,7 +605,7 @@ fn chip() -> String {
 
 fn camera_json(status: &camera::Status) -> String {
     format!(
-        r#"{{"power":"{}","boot_pin":"{}","usb_devices":{},"usb":[{}],"stuck_s":{},"recoveries":{},"flash_lent":{},"bootsel":"{}","usb_port":"{}","startup":"{}","early_hold":{},"bootlog":{},"bootlog_s":{}}}"#,
+        r#"{{"power":"{}","boot_pin":"{}","usb_devices":{},"usb":[{}],"stuck_s":{},"recoveries":{},"flash_lent":{},"bootsel":"{}","usb_port":"{}","startup":"{}","early_hold":{},"bootlog":{},"bootlog_s":{},"console":[{}]}}"#,
         if status.powered { "on" } else { "off" },
         if status.boot_held { "held" } else { "released" },
         status.enumerated,
@@ -619,6 +619,7 @@ fn camera_json(status: &camera::Status) -> String {
         status.early_hold,
         crate::bootlog::json(),
         crate::bootlog::window(),
+        (0..console::LINES).map(|line| console::clients(line).to_string()).collect::<Vec<_>>().join(","),
     )
 }
 

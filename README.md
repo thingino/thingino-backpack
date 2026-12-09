@@ -281,9 +281,14 @@ flasher, choose remote mode and enter `<host>.local:5050`.
 
 ### Console
 
-One client at a time per UART, across its raw and RFC 2217 ports and the status page's
-terminal; a new connection takes the console over, and the old client is told who took
-it. Output while nobody is connected is dropped.
+Up to four clients share each UART, across its raw and RFC 2217 ports and the status
+page's terminal: the page, socat and an agent can watch the camera together. Each gets
+all of the output, and what any of them types goes to the camera. A fifth takes the place of
+the oldest, which is told who took it, so a client that vanished never locks the console.
+RFC 2217 sets the UART and drives the camera's lines, so there is one RFC 2217 client at a
+time, beside the others; a new one takes over from the last. A client that takes no output
+for 2 s is dropped, so it cannot hold up the rest. Output while nobody is connected is
+dropped.
 
 ```sh
 socat -,rawer,escape=0x1d tcp:<host>.local:3000     # Ctrl-] leaves
@@ -309,8 +314,8 @@ The UART goes back to its own baud rate and 8N1 then too.
 #### Terminal
 
 The status page's Terminal tab is a console in the browser, over a WebSocket at
-`/api/console` (UART 1), `/api/console/1` or `/api/console/2`. It is a client like socat:
-opening it takes the UART over, and socat takes it back the same way. It shows colors and
+`/api/console` (UART 1), `/api/console/1` or `/api/console/2`. It is a client like socat,
+sharing the UART with the others, and its badge says how many are connected. It shows colors and
 busybox's line editing, and sends every key, Ctrl and the arrow keys included; Ctrl-C over a
 selection copies it instead. Plain text, on the Settings tab, drops the colors and bold a
 console sends, for this browser. A terminal whose connection drops reconnects by itself; one
@@ -557,8 +562,7 @@ it finds, so a unit on the panel's network shows up there by itself; one elsewhe
 by address. Each gets a card with the camera's power and boot pin, Enter bootrom, power
 cycle, the USB devices on the port and the console, and the panel's MCP servers and skills
 drive the unit the same way, flashing straight through its port 5050. The panel holds the
-console for all of its viewers at once and gives it up when another client takes it over,
-rather than taking it back.
+console for all of its viewers at once, as one of the UART's clients.
 
 ### Firmware updates
 
