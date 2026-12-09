@@ -38,6 +38,9 @@ struct PanicInfo {
 #[cfg(not(raw_panic))]
 unsafe extern "C" {
     fn __real_esp_panic_handler(info: *mut PanicInfo);
+    /// Why abort() was called, set before the trap: "stack overflow in task console", an
+    /// assert's text. The crash itself then reads as an illegal instruction in panic_abort.
+    static g_panic_abort_details: *const c_char;
 }
 
 /// Every crash goes through ESP-IDF's panic handler; `-Wl,--wrap` (build.rs) puts this in
@@ -61,6 +64,11 @@ unsafe extern "C" fn __wrap_esp_panic_handler(info: *mut PanicInfo) {
             let _ = write!(line, ": {}", text(info.description));
         }
         let _ = write!(line, " (PC {:p}, core {})", info.addr, info.core);
+        // SAFETY: ESP-IDF's own pointer, null or a string of its, read once here.
+        let abort = unsafe { g_panic_abort_details };
+        if !abort.is_null() {
+            let _ = write!(line, ": {}", text(abort));
+        }
         // SAFETY: the panic handler runs once, on one core, before the restart.
         keep(unsafe { &mut *core::ptr::addr_of_mut!(LAST_CRASH) }, line.as_bytes());
     }
