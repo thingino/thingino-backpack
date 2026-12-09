@@ -15,7 +15,9 @@ fn main() {
     } else {
         println!("cargo::rustc-link-arg=-Wl,--wrap=esp_panic_handler");
     }
-    // The status page, gzipped: browsers take it so, and it is a third of the size.
+    // The status page, gzipped: browsers take it so, and it is a third of the size. Named,
+    // as the line above makes Cargo rerun this script only for what it is told to watch.
+    println!("cargo::rerun-if-changed=src/status.html");
     let page = std::fs::read("src/status.html").expect("reading src/status.html");
     let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
     gz.write_all(&page).expect("gzipping the status page");
