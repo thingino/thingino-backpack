@@ -47,3 +47,8 @@ flate2 = "1"
 # component registry at build time.
 [[package.metadata.esp-idf-sys.extra_components]]
 remote_component = { name = "espressif/mdns", version = "1.8" }
+
+# ESP-IDF's USB host library with two aborts on a misbehaving bus fixed (components/usb/
+# THINGINO.md); a component of the same name here takes the place of ESP-IDF's.
+[[package.metadata.esp-idf-sys.extra_components]]
+component_dirs = ["components/usb"]
