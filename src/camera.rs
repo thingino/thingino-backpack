@@ -65,6 +65,15 @@ const NEVER_LEFT: Duration = Duration::from_millis(300);
 /// A device kept from closing this long by a control transfer it never answered is dead.
 #[cfg(feature = "usb")]
 const STUCK_LIMIT: Duration = Duration::from_secs(10);
+/// A camera whose SoC hosts a USB device (a Wi-Fi chip) on the lines it shares with this
+/// port is two hosts on one bus: the device comes and goes every half second under a new
+/// address, which ESP-IDF's host library does not survive for long. This many fresh
+/// enumerations within [`FIGHT_WINDOW`], more than a bootrom and a DFU gadget make, let go
+/// of the lines for the rest of that power cycle.
+#[cfg(feature = "usb")]
+const FIGHT_COUNT: usize = 4;
+#[cfg(feature = "usb")]
+const FIGHT_WINDOW: Duration = Duration::from_secs(6);
 /// Port power cycles in a row that did not get the camera enumerated.
 #[cfg(feature = "usb")]
 const FAILED_ENUMERATIONS: u32 = 3;
@@ -147,6 +156,16 @@ struct State {
     bootsel_high: bool,
     /// The backpack holds the camera's USB lines; let go of, its port is down.
     usb_on: bool,
+    /// The lines are let go of until the camera's power goes: its SoC drives them too.
+    usb_fought: bool,
+    /// The addresses enumerated at the last look, the highest yet, and when each fresh
+    /// device appeared.
+    #[cfg(feature = "usb")]
+    seen: Vec<u8>,
+    #[cfg(feature = "usb")]
+    highest: u8,
+    #[cfg(feature = "usb")]
+    fresh: std::collections::VecDeque<Instant>,
 }
 
 impl State {
@@ -178,6 +197,19 @@ impl State {
             self.tx_at = None;
             self.boot_watch = None;
             console::set_tx(false);
+            // The SoC that drove the lines is off: the next boot may be one into the bootrom.
+            if self.usb_fought {
+                self.usb_fought = false;
+                #[cfg(feature = "usb")]
+                {
+                    self.seen.clear();
+                    self.fresh.clear();
+                    match usb::connect(true) {
+                        Ok(()) => info!("camera: USB lines taken back with the camera off"),
+                        Err(err) => warn!("camera: taking the USB lines back: {err}"),
+                    }
+                }
+            }
         }
     }
 
@@ -221,6 +253,8 @@ pub struct Status {
     pub flash_lent: bool,
     pub bootsel_high: bool,
     pub usb_on: bool,
+    /// The lines are let go of for this power cycle: the camera's SoC drives them too.
+    pub usb_fought: bool,
     /// The camera enters its bootrom at every start of the backpack.
     pub bootrom_at_start: bool,
     /// The bootloader on the unit holds the boot pin from power-up for it.
@@ -329,6 +363,13 @@ pub fn start(
             parked: false,
             bootsel_high,
             usb_on,
+            usb_fought: false,
+            #[cfg(feature = "usb")]
+            seen: Vec::new(),
+            #[cfg(feature = "usb")]
+            highest: 0,
+            #[cfg(feature = "usb")]
+            fresh: std::collections::VecDeque::new(),
         }),
         #[cfg(feature = "usb")]
         host,
@@ -390,9 +431,9 @@ impl Camera {
     }
 
     pub fn status(&self) -> Status {
-        let (powered, boot_held, flash_lent, bootsel_high, usb_on) = {
+        let (powered, boot_held, flash_lent, bootsel_high, usb_on, usb_fought) = {
             let state = self.state();
-            (state.powered, state.boot_held, state.flash_lent, state.bootsel_high, state.usb_on)
+            (state.powered, state.boot_held, state.flash_lent, state.bootsel_high, state.usb_on, state.usb_fought)
         };
         // What the USB library read at enumeration: nothing goes over the bus for it.
         #[cfg(feature = "usb")]
@@ -425,6 +466,7 @@ impl Camera {
             flash_lent,
             bootsel_high,
             usb_on,
+            usb_fought,
             bootrom_at_start,
             early_hold,
         }
@@ -752,6 +794,8 @@ impl Camera {
             state.tx_at = None;
             console::set_tx(true);
         }
+        #[cfg(feature = "usb")]
+        self.watch_for_a_fight(&mut state, now);
         if let Some(since) = state.boot_watch {
             let elapsed = since.elapsed();
             let enumerated = self.enumerated() > 0;
@@ -785,6 +829,50 @@ impl Camera {
         return self.host.enumerated().len();
         #[cfg(not(feature = "usb"))]
         0
+    }
+}
+
+impl Camera {
+    /// Lets go of the USB lines when the camera's SoC turns out to drive them too (see
+    /// [`FIGHT_COUNT`]). A bootrom being entered is watched for by itself.
+    #[cfg(feature = "usb")]
+    fn watch_for_a_fight(&self, state: &mut State, now: Instant) {
+        if !state.usb_on || state.usb_fought || !state.powered || state.boot_watch.is_some() {
+            return;
+        }
+        // A fighting device is listed for a moment at a time, often between two looks. The
+        // library hands out addresses in rising order, so a jump from the highest seen counts
+        // the devices that came and went unseen.
+        let listed = self.host.enumerated();
+        for &address in &listed {
+            if state.seen.contains(&address) {
+                continue;
+            }
+            let new = if address > state.highest { usize::from(address - state.highest) } else { 1 };
+            state.highest = state.highest.max(address);
+            for _ in 0..new.min(FIGHT_COUNT) {
+                state.fresh.push_back(now);
+            }
+        }
+        state.seen = listed;
+        while state.fresh.front().is_some_and(|at| now.duration_since(*at) > FIGHT_WINDOW) {
+            state.fresh.pop_front();
+        }
+        if state.fresh.len() < FIGHT_COUNT {
+            return;
+        }
+        state.fresh.clear();
+        warn!(
+            "camera: {FIGHT_COUNT} devices in {} s: the camera's SoC drives its USB lines too (a USB Wi-Fi \
+             chip on them); letting go of them until the camera's power goes",
+            FIGHT_WINDOW.as_secs()
+        );
+        // The port only: letting go of the pads now would stall the library's recovery of a
+        // port powered down mid-enumeration (see usb::connect).
+        match usb::power_down() {
+            Ok(()) => state.usb_fought = true,
+            Err(err) => warn!("camera: letting go of USB: {err}"),
+        }
     }
 }
 
@@ -845,7 +933,7 @@ impl Recovery {
             // camera parked for the flash programmer stays parked, and one off USB is not
             // watched.
             let state = camera.state();
-            if !state.powered || state.boot_watch.is_some() || state.parked || !state.usb_on {
+            if !state.powered || state.boot_watch.is_some() || state.parked || !state.usb_on || state.usb_fought {
                 return;
             }
         }

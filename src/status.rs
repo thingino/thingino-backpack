@@ -605,7 +605,7 @@ fn chip() -> String {
 
 fn camera_json(status: &camera::Status) -> String {
     format!(
-        r#"{{"power":"{}","boot_pin":"{}","usb_devices":{},"usb":[{}],"stuck_s":{},"recoveries":{},"flash_lent":{},"bootsel":"{}","usb_port":"{}","startup":"{}","early_hold":{},"bootlog":{},"bootlog_s":{},"console":[{}]}}"#,
+        r#"{{"power":"{}","boot_pin":"{}","usb_devices":{},"usb":[{}],"stuck_s":{},"recoveries":{},"flash_lent":{},"bootsel":"{}","usb_port":"{}","usb_fought":{},"startup":"{}","early_hold":{},"bootlog":{},"bootlog_s":{},"console":[{}]}}"#,
         if status.powered { "on" } else { "off" },
         if status.boot_held { "held" } else { "released" },
         status.enumerated,
@@ -615,6 +615,7 @@ fn camera_json(status: &camera::Status) -> String {
         status.flash_lent,
         if status.bootsel_high { "high" } else { "low" },
         if status.usb_on { "on" } else { "off" },
+        status.usb_fought,
         if status.bootrom_at_start { "bootrom" } else { "normal" },
         status.early_hold,
         crate::bootlog::json(),

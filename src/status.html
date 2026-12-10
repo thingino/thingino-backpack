@@ -718,13 +718,14 @@ async function pollCamera() {
   $('power-badge').className = 'badge ' + (on ? 'good' : '');
   $('st-power').textContent = on ? 'On' : 'Off';
   $('st-boot').textContent = s.boot_pin === 'held' ? 'Held' : 'Released';
-  $('st-usb').textContent = s.usb_port === 'off' ? 'Disconnected' : (s.usb.length ? s.usb.join(', ') : 'No device');
+  $('st-usb').textContent = s.usb_port === 'off' ? 'Disconnected' : s.usb_fought ? 'Let go' : (s.usb.length ? s.usb.join(', ') : 'No device');
   $('st-flash').textContent = s.flash_lent ? 'Lent to flashrom' : 'Camera';
   $('power-toggle').textContent = on ? 'Power off' : 'Power on';
   $('boot-toggle').textContent = s.boot_pin === 'held' ? 'Release boot pin' : 'Hold boot pin';
   const notes = [];
   if (s.stuck_s !== null) notes.push('A USB transfer has been unanswered for ' + s.stuck_s + ' s.');
   if (s.recoveries) notes.push(s.recoveries + ' recovery power cycle(s) so far.');
+  if (s.usb_fought) notes.push('The camera\'s SoC drives its USB lines too (a USB Wi-Fi chip on them), so the backpack let go of them until the camera is switched off. Enter bootrom takes them back; for good, set USB port to Disconnected.');
   $('st-note').hidden = !notes.length;
   $('st-note').textContent = notes.join(' ');
   $('lent-badge').textContent = s.flash_lent ? 'in use by flashrom' : 'idle';

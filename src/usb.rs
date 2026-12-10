@@ -36,11 +36,27 @@ pub fn connect(on: bool) -> Result<(), EspError> {
         power(true)
     } else {
         power(false)?;
+        // A port powered down mid-enumeration is recovered by the library, which resets the
+        // controller and waits for it; with the pads already let go that reset never ends,
+        // and the wait trips the interrupt watchdog. The pads go once it is done.
         #[cfg(not(esp32p4))]
-        hold_lines(false);
+        {
+            std::thread::sleep(RECOVERY_SETTLES);
+            hold_lines(false);
+        }
         Ok(())
     }
 }
+
+/// Powers the root port down and leaves the PHY as it is: what stops a fight over the lines
+/// (see `camera`) without racing the library's recovery of the port.
+pub fn power_down() -> Result<(), EspError> {
+    power(false)
+}
+
+/// Long enough for the library to recover a port powered down under it.
+#[cfg(not(esp32p4))]
+const RECOVERY_SETTLES: core::time::Duration = core::time::Duration::from_millis(500);
 
 /// Powers the root port up or down; one that already is stays so.
 fn power(on: bool) -> Result<(), EspError> {

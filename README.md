@@ -417,6 +417,12 @@ pull resistors off and its pads disconnected. `usb_port=on` takes them back, and
 the port enumerates. `bootrom` is refused while the port is off, as the bootrom only shows
 up on USB.
 
+Left on with such a camera, the backpack notices for itself: the module comes and goes under
+a new address every half second, and four fresh devices within 6 s, more than a bootrom and a
+DFU gadget make, let go of the lines until the camera's power goes (`usb_fought` in
+`/api/camera`, and on the page). Switching the camera off, a power cycle, or Enter bootrom
+takes them back.
+
 - Off is not unwired. At its own restart the backpack's port comes up for a moment before
   the setting applies, and at USB high speed, which many Wi-Fi modules use, the stub of
   wire alone can upset the camera's link: keep D+ and D- short, or switch them with a USB
