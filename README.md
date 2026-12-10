@@ -419,7 +419,9 @@ up on USB.
 
 Left on with such a camera, the backpack notices for itself: the module comes and goes under
 a new address every half second, and four fresh devices within 6 s, more than a bootrom and a
-DFU gadget make, let go of the lines until the camera's power goes (`usb_fought` in
+DFU gadget make, let go of the lines until the camera's power goes. Ingenic devices (`a108`,
+the bootrom and thingino's gadget) never count, and the lines are never let go of while one
+is on the bus; the DFU daemon itself only takes Ingenic devices (`usb_fought` in
 `/api/camera`, and on the page). Switching the camera off, a power cycle, or Enter bootrom
 takes them back.
 

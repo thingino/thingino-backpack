@@ -69,7 +69,8 @@ const STUCK_LIMIT: Duration = Duration::from_secs(10);
 /// port is two hosts on one bus: the device comes and goes every half second under a new
 /// address, which ESP-IDF's host library does not survive for long. This many fresh
 /// enumerations within [`FIGHT_WINDOW`], more than a bootrom and a DFU gadget make, let go
-/// of the lines for the rest of that power cycle.
+/// of the lines for the rest of that power cycle. Ingenic devices (the bootrom, a thingino
+/// gadget) never count.
 #[cfg(feature = "usb")]
 const FIGHT_COUNT: usize = 4;
 #[cfg(feature = "usb")]
@@ -844,6 +845,19 @@ impl Camera {
         // library hands out addresses in rising order, so a jump from the highest seen counts
         // the devices that came and went unseen.
         let listed = self.host.enumerated();
+        // A bootrom or a thingino gadget is what DFU is for: it never counts, and the lines
+        // are never let go of while one is on the bus, however fast it re-enumerates. The
+        // descriptors are read only when something new appears; nothing goes over the bus.
+        if listed.iter().any(|address| !state.seen.contains(address)) {
+            let ingenic = block_on(self.host.list())
+                .is_ok_and(|found| found.iter().any(|device| tdfu_usb::vid::is_ingenic(device.descriptors.vendor_id)));
+            if ingenic {
+                state.highest = state.highest.max(listed.iter().copied().max().unwrap_or(0));
+                state.seen = listed;
+                state.fresh.clear();
+                return;
+            }
+        }
         for &address in &listed {
             if state.seen.contains(&address) {
                 continue;
