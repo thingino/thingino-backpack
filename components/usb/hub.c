@@ -383,8 +383,11 @@ static void root_port_handle_events(hcd_port_handle_t root_port_hdl)
         // Nothing to do
         break;
     case HCD_PORT_EVENT_CONNECTION: {
-        if (hcd_port_command(root_port_hdl, HCD_PORT_CMD_RESET) != ESP_OK) {
-            ESP_LOGE(HUB_DRIVER_TAG, "Root port reset failed");
+        esp_err_t reset_ret = hcd_port_command(root_port_hdl, HCD_PORT_CMD_RESET);
+        if (reset_ret != ESP_OK) {
+            ESP_LOGE(HUB_DRIVER_TAG, "Root port reset failed: %s (port state %d, hub port state %d)",
+                     esp_err_to_name(reset_ret), hcd_port_get_state(root_port_hdl),
+                     p_hub_driver_obj->dynamic.root_port_state);
             goto reset_err;
         }
         ESP_LOGD(HUB_DRIVER_TAG, "Root port reset");
@@ -652,7 +655,14 @@ esp_err_t hub_root_start(void)
     HUB_DRIVER_EXIT_CRITICAL();
     // Power ON the root port
     esp_err_t ret;
-    ret = hcd_port_command(p_hub_driver_obj->constant.root_port_hdl, HCD_PORT_CMD_POWER_ON);
+    // thingino-backpack: a connection that failed its reset while the port was down (a
+    // gadget re-attaching) leaves the port in recovery, which refuses POWER_ON for good;
+    // recovered, it powers on and the device gets another reset.
+    hcd_port_handle_t port = p_hub_driver_obj->constant.root_port_hdl;
+    if (hcd_port_get_state(port) == HCD_PORT_STATE_RECOVERY && hcd_port_recover(port) == ESP_OK) {
+        ESP_LOGW(HUB_DRIVER_TAG, "Root port recovered on power on");
+    }
+    ret = hcd_port_command(port, HCD_PORT_CMD_POWER_ON);
     if (ret == ESP_OK) {
         HUB_DRIVER_ENTER_CRITICAL();
         p_hub_driver_obj->dynamic.root_port_state = ROOT_PORT_STATE_POWERED;
@@ -670,15 +680,26 @@ esp_err_t hub_root_stop(void)
         HUB_DRIVER_EXIT_CRITICAL();
         return ESP_OK;
     }
+    root_port_state_t was = p_hub_driver_obj->dynamic.root_port_state;
     p_hub_driver_obj->dynamic.root_port_state = ROOT_PORT_STATE_NOT_POWERED;
     HUB_DRIVER_EXIT_CRITICAL();
 
-    // thingino-backpack: HCD_PORT_CMD_POWER_OFF also fails for a port a misbehaving device
-    // has left in another state (a second host on the bus); the caller gets the error
-    // instead of the firmware aborting.
-    const esp_err_t ret = hcd_port_command(p_hub_driver_obj->constant.root_port_hdl, HCD_PORT_CMD_POWER_OFF);
+    // thingino-backpack: HCD_PORT_CMD_POWER_OFF fails on a port in recovery, as one a
+    // device left mid-reset is (a second host on the bus, a gadget re-attaching). Recovery
+    // leaves it unpowered, as the hub now has it. Where even that cannot run (an old device
+    // still holds pipes) the hub's view goes back as it was, so that device's release
+    // recycles the port as usual, rather than the port powering on never again.
+    hcd_port_handle_t port = p_hub_driver_obj->constant.root_port_hdl;
+    esp_err_t ret = hcd_port_command(port, HCD_PORT_CMD_POWER_OFF);
+    if (ret != ESP_OK && hcd_port_get_state(port) == HCD_PORT_STATE_RECOVERY && hcd_port_recover(port) == ESP_OK) {
+        ESP_LOGW(HUB_DRIVER_TAG, "Root port recovered on power off");
+        ret = ESP_OK;
+    }
     if (ret != ESP_OK) {
         ESP_LOGW(HUB_DRIVER_TAG, "Root port power off failed: %s", esp_err_to_name(ret));
+        HUB_DRIVER_ENTER_CRITICAL();
+        p_hub_driver_obj->dynamic.root_port_state = was;
+        HUB_DRIVER_EXIT_CRITICAL();
     }
     return ret;
 }
