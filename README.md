@@ -171,7 +171,7 @@ Requirements:
 - ESP-IDF v5.5.5, at `~/esp/esp-idf-v5.5.5` by default (`env.sh` sets `IDF_PATH`).
 
 Cargo fetches the daemon, the DFU core and the ESP-IDF USB host backend from
-[thingino-dfu-rs](https://github.com/thingino/thingino-dfu-rs) at its v2.1.1 release.
+[thingino-dfu-rs](https://github.com/thingino/thingino-dfu-rs) at commit 30f84b0 (dfu protocol 2).
 
 ```sh
 ./image.sh          # ESP32-S3, images/: bootloader.bin, partition-table.bin, app.bin, full.bin
