@@ -119,6 +119,13 @@ table.pins td:first-child { font-family: var(--mono); white-space: nowrap; width
 .grid2 .wide { grid-column: 1 / -1; }
 .stack { display: flex; flex-direction: column; gap: 1rem; min-width: 0; }
 .card-h > .seg { margin-left: .75rem; }
+/* While dfu-remote works on the camera: a pill beside the status one, on every tab. */
+.pill.dfu { color: var(--ink-hi); font-weight: 600; background: color-mix(in srgb, var(--accent) 16%, var(--s2)); border-color: color-mix(in srgb, var(--accent) 60%, transparent); }
+.pill.dfu[hidden] { display: none; }
+.pills-top { margin-left: auto; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .5rem; }
+.pills-top .pill { margin-left: 0; }
+.pill.dfu .pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); animation: dfu-pulse 1.2s ease-in-out infinite; }
+@keyframes dfu-pulse { 50% { opacity: .25; } }
 .note-box { background: color-mix(in srgb, var(--warn) 12%, transparent); border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent); color: var(--ink-hi); border-radius: 6px; padding: .6rem .8rem; }
 table.uarts { width: 100%; border-collapse: collapse; margin-top: .6rem; font-size: .85rem; }
 table.uarts td, table.uarts th { padding: .45rem .5rem; border-top: 1px solid var(--line); text-align: left; vertical-align: middle; }
@@ -150,7 +157,8 @@ footer .v { color: var(--ink2); }
   <svg class="mark" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 0a.5.5 0 0 1 .5.5V2h1V.5a.5.5 0 0 1 1 0V2h1V.5a.5.5 0 0 1 1 0V2h1V.5a.5.5 0 0 1 1 0V2A2.5 2.5 0 0 1 14 4.5h1.5a.5.5 0 0 1 0 1H14v1h1.5a.5.5 0 0 1 0 1H14v1h1.5a.5.5 0 0 1 0 1H14v1h1.5a.5.5 0 0 1 0 1H14a2.5 2.5 0 0 1-2.5 2.5v1.5a.5.5 0 0 1-1 0V14h-1v1.5a.5.5 0 0 1-1 0V14h-1v1.5a.5.5 0 0 1-1 0V14h-1v1.5a.5.5 0 0 1-1 0V14A2.5 2.5 0 0 1 2 11.5H.5a.5.5 0 0 1 0-1H2v-1H.5a.5.5 0 0 1 0-1H2v-1H.5a.5.5 0 0 1 0-1H2v-1H.5a.5.5 0 0 1 0-1H2A2.5 2.5 0 0 1 4.5 2V.5A.5.5 0 0 1 5 0m-.5 3A1.5 1.5 0 0 0 3 4.5v7A1.5 1.5 0 0 0 4.5 13h7a1.5 1.5 0 0 0 1.5-1.5v-7A1.5 1.5 0 0 0 11.5 3zM5 6.5A1.5 1.5 0 0 1 6.5 5h3A1.5 1.5 0 0 1 11 6.5v3A1.5 1.5 0 0 1 9.5 11h-3A1.5 1.5 0 0 1 5 9.5zM6.5 6a.5.5 0 0 0-.5.5v3a.5.5 0 0 0 .5.5h3a.5.5 0 0 0 .5-.5v-3a.5.5 0 0 0-.5-.5z"/></svg>
   <span class="brand">thingino backpack</span>
   <span><span class="unit" id="name">&nbsp;</span> <span class="meta" id="meta"></span></span>
-  <span class="pill"><span class="dot" id="dot"></span><span id="online">connecting</span><span id="signal" hidden></span><span id="temp" hidden></span></span>
+  <span class="pills-top"><span class="pill dfu" id="dfu-pill" role="status" title="dfu-remote is working on the camera: don't power-cycle it until this is gone" hidden><span class="pulse"></span><span id="dfu-what"></span><span id="dfu-time"></span></span>
+  <span class="pill"><span class="dot" id="dot"></span><span id="online">connecting</span><span id="signal" hidden></span><span id="temp" hidden></span></span></span>
 </div></header>
 
 <main>
@@ -707,11 +715,28 @@ function online(up) {
   $('online').textContent = up ? 'online' : 'offline';
 }
 
+// What dfu-remote is doing, in words, and the camera buttons that would interrupt it.
+const DFU_WORDS = { bootstrapping: 'DFU · bootstrapping', erasing: 'DFU · erasing', writing: 'DFU · writing', verifying: 'DFU · verifying', reading: 'DFU · reading' };
+function showDfu(s) {
+  const busy = !!s.dfu && s.dfu !== 'idle';
+  $('dfu-pill').hidden = !busy;
+  if (busy) {
+    $('dfu-what').textContent = DFU_WORDS[s.dfu] || 'DFU · ' + s.dfu;
+    $('dfu-time').textContent = '· ' + Math.floor(s.dfu_s / 60) + ':' + String(s.dfu_s % 60).padStart(2, '0');
+  }
+  for (const b of [$('power-toggle'), $('boot-toggle'), ...document.querySelectorAll('[data-action="power-cycle"], [data-action="bootrom"]')]) {
+    b.disabled = busy;
+    if (busy) b.dataset.dfuTitle ??= b.title, b.title = 'Not while DFU is working on the camera';
+    else if (b.dataset.dfuTitle !== undefined) { b.title = b.dataset.dfuTitle; delete b.dataset.dfuTitle; }
+  }
+}
+
 async function pollCamera() {
   const s = await call('/api/camera');
   if (s.ok === false) { online(false); return; }
   online(true);
   camState = s;
+  showDfu(s);
   if (T) termState(!!T.ws);
   const on = s.power === 'on';
   $('power-badge').textContent = on ? 'on' : 'off';

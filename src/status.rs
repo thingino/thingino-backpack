@@ -23,7 +23,8 @@
 //!   on or off (a restart), names a UART, or sets its baud rate, now and on every boot after.
 //! * `GET /api/camera`: power, boot pin, USB devices enumerated and their VID:PID, how
 //!   long a USB transfer has gone unanswered, power cycles done for recovery, BOOTSEL's
-//!   sense, and how many clients each UART's console has (`console`), as JSON.
+//!   sense, how many clients each UART's console has (`console`), and what the dfu-remote
+//!   daemon is doing to the camera and for how many seconds (`dfu`, `dfu_s`), as JSON.
 //! * `POST /api/camera?action=<action>`: one of [`Action::NAMES`]; answers
 //!   `{"ok":true,"message":...}` or `{"ok":false,"error":...}`.
 //! * `POST /api/camera?startup=bootrom` or `normal`: whether the camera enters its bootrom
@@ -603,9 +604,29 @@ fn chip() -> String {
         .map_or_else(|_| "an ESP32".into(), |chip| chip.to_string_lossy().into_owned())
 }
 
+/// What the dfu-remote daemon is doing and for how long, as `"dfu":…,"dfu_s":…`: null in a
+/// build without it. The time counts from when the page first saw this activity, so a
+/// write that moves on to its verify starts again from 0.
+fn dfu_json() -> String {
+    #[cfg(feature = "usb")]
+    if let Some(watch) = crate::DFU_ACTIVITY.get() {
+        use std::sync::Mutex;
+        use std::time::Instant;
+        static SINCE: Mutex<Option<(&'static str, Instant)>> = Mutex::new(None);
+        let now = watch.get().wire_str();
+        let mut since = SINCE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if since.map(|(was, _)| was) != Some(now) {
+            *since = Some((now, Instant::now()));
+        }
+        let secs = since.map_or(0, |(_, at)| at.elapsed().as_secs());
+        return format!(r#""dfu":"{now}","dfu_s":{secs}"#);
+    }
+    r#""dfu":null,"dfu_s":null"#.to_owned()
+}
+
 fn camera_json(status: &camera::Status) -> String {
     format!(
-        r#"{{"power":"{}","boot_pin":"{}","usb_devices":{},"usb":[{}],"stuck_s":{},"recoveries":{},"flash_lent":{},"bootsel":"{}","usb_port":"{}","usb_fought":{},"startup":"{}","early_hold":{},"bootlog":{},"bootlog_s":{},"console":[{}]}}"#,
+        r#"{{"power":"{}","boot_pin":"{}","usb_devices":{},"usb":[{}],"stuck_s":{},"recoveries":{},"flash_lent":{},"bootsel":"{}","usb_port":"{}","usb_fought":{},"startup":"{}","early_hold":{},"bootlog":{},"bootlog_s":{},"console":[{}],{}}}"#,
         if status.powered { "on" } else { "off" },
         if status.boot_held { "held" } else { "released" },
         status.enumerated,
@@ -621,6 +642,7 @@ fn camera_json(status: &camera::Status) -> String {
         crate::bootlog::json(),
         crate::bootlog::window(),
         (0..console::LINES).map(|line| console::clients(line).to_string()).collect::<Vec<_>>().join(","),
+        dfu_json(),
     )
 }
 

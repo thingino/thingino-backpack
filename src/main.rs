@@ -41,6 +41,10 @@ use tdfu_daemon::{listen, TokioClock};
 #[cfg(feature = "usb")]
 use tdfu_usb::espidf::UsbHost;
 
+/// What the dfu-remote daemon is doing, once it runs: bootstrapping, writing, reading...
+#[cfg(feature = "usb")]
+pub static DFU_ACTIVITY: std::sync::OnceLock<tdfu_daemon::commands::state::ActivityWatch> = std::sync::OnceLock::new();
+
 /// The dfu-remote daemon's port, in a build that has it.
 #[cfg(feature = "usb")]
 pub const DFU_PORT: Option<u16> = Some(tdfu_daemon::DEFAULT_PORT);
@@ -355,6 +359,8 @@ fn daemon(host: UsbHost) {
         let mut state = DaemonState::new(host, TokioClock, NO_FIRMWARE_DIR)
             .with_stream_above(STREAM_ABOVE)
             .with_read_staging(ReadStaging::TwoPass);
+        // For the status page: what the daemon is doing to the camera right now.
+        let _ = DFU_ACTIVITY.set(state.watch());
         serve(listener, &auth, Timeouts::default(), &Origins::SHIPPED, &mut state, NoSignals).await;
     });
 }
