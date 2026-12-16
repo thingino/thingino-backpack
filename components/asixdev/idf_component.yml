@@ -1,0 +1,7 @@
+# The TinyUSB core alone: esp-idf-sys's bindings include esp_tinyusb's headers whenever that
+# component is built, and those of esp_tinyusb 2.x do not parse there.
+dependencies:
+  espressif/tinyusb:
+    version: "0.21.0~6"
+    rules:
+      - if: "target in [esp32s2, esp32s3, esp32p4]"

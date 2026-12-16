@@ -300,6 +300,17 @@ fn run() -> Result<(), String> {
         error!("dfu-remote: no {} KB stack for it: {err}", DAEMON_STACK / 1024);
         memory_report("without the daemon");
     }
+    #[cfg(feature = "asixnet")]
+    {
+        unsafe extern "C" {
+            fn asixdev_start() -> sys::esp_err_t;
+        }
+        // SAFETY: called once, after the network stack is up.
+        match unsafe { asixdev_start() } {
+            0 => info!("asix: the camera's USB port is an AX88772 adapter on 192.168.7.0/24"),
+            err => error!("asix: no adapter: error {err}"),
+        }
+    }
     #[cfg(esp32s2)]
     ThreadSpawnConfiguration::default().set().map_err(|err| err.to_string())?;
     // With no daemon the memory reports run on a thread of their own.
