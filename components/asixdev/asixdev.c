@@ -241,8 +241,10 @@ void asix_to_host(const uint8_t *frame, size_t len)
     f->len = len;
     memcpy(f->data, frame, len);
     if (xQueueSend(tx_queue, &f, 0) != pdTRUE) {
+        /* Full: the send in flight drains it, or this kick starts one if none is. */
         st_qfull++;
         free(f);
+        usbd_defer_func(kick_deferred, NULL, false);
         return;
     }
     st_to_host_q++;
@@ -282,11 +284,19 @@ static bool drv_deinit(void)
     return true;
 }
 
+/* A bus reset ends the host's session: frames queued for it are stale, and a host that
+ * starts over (U-Boot's `usb start` after Linux had the adapter) would find the queue full. */
 static void drv_reset(uint8_t rhport)
 {
     mounted = false;
     tx_busy = false;
+    tx_zlp = false;
+    tx_since = 0;
     rx_len = 0;
+    frame_t *f;
+    while (tx_queue && xQueueReceive(tx_queue, &f, 0) == pdTRUE) {
+        free(f);
+    }
 }
 
 static uint16_t drv_open(uint8_t rhport, tusb_desc_interface_t const *itf, uint16_t max_len)
@@ -311,6 +321,7 @@ static uint16_t drv_open(uint8_t rhport, tusb_desc_interface_t const *itf, uint1
     usbd_edpt_xfer(rhport, EP_INT, int_buf, sizeof(int_buf), false);
     usbd_edpt_xfer(rhport, EP_OUT, out_buf, sizeof(out_buf), false);
     ESP_LOGI(TAG, "host configured the adapter");
+    tx_kick(rhport);
     return len;
 }
 
