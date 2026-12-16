@@ -27,6 +27,8 @@ nothing else attached:
 Nothing is stored on the unit: the client sends the loader pair with each bootstrap, and
 images stream through it, so the default build runs without PSRAM.
 
+![The status page's Camera tab while the dfu-remote daemon writes the camera's flash](docs/status-camera.png)
+
 ## Chips
 
 | Chip     | Build                                   | Network  | Camera USB | Status           |
@@ -73,6 +75,10 @@ images stream through it, so the default build runs without PSRAM.
   | D5       | GPIO23 | UART RX, from its TX       |          |        |                          |
 
 ## Wiring
+
+![The Wiring tab: an ESP32-S3-DevKitC-1 with each pin the backpack uses marked](docs/status-wiring.png)
+
+The status page's Wiring tab draws the unit's board with these marked:
 
 | ESP32-S3, -S2   | ESP32-P4                  | Camera                                                                   |
 |-----------------|---------------------------|--------------------------------------------------------------------------|
@@ -351,6 +357,8 @@ stays connected as you move between tabs. Dock, on the terminal's bar, docks it;
 there move it to another edge, To tab puts it back on its own tab, and ▾ folds it to its
 bar. Drag its inner edge to resize it. Settings > Terminal > Where does the same, and the
 choice is kept in the browser. On a phone, left and right dock at the bottom.
+
+![The terminal docked at the bottom of the Camera tab, showing a camera's boot](docs/status-docked.png)
 
 #### Boot log
 
