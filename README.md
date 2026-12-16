@@ -1,7 +1,7 @@
 # thingino backpack
 
-Firmware for an ESP32-S3 (or an ESP32-S2, an ESP32-C6 without USB, or, untested so far, an
-ESP32-P4) strapped to one
+Firmware for an ESP32-S3 (or an ESP32-S2, an ESP32-C5 or -C6 without USB, or, untested so
+far, an ESP32-P4) strapped to one
 thingino camera, which makes that camera flashable and debuggable over the network with
 nothing else attached:
 
@@ -10,6 +10,9 @@ nothing else attached:
   mode talk to it as they would to a Linux host: detect, bootstrap, read, write, verify.
 - **Serial consoles.** The camera's UART over TCP, raw and as RFC 2217, and up to two more
   for the camera's other chips: a battery or motor MCU, a Wi-Fi chip.
+- **Network for the camera.** Set in Settings, the camera's USB port is an ASIX USB Ethernet
+  adapter instead, bridged onto the unit's Wi-Fi: the camera's U-Boot and Linux get an
+  address from your network (see [USB network adapter](#usb-network-adapter)).
 - **Power and boot pin.** The unit switches the camera's power and holds its boot pin, so it
   can put the camera into the bootrom on request and power-cycle one that stopped
   answering on USB.
@@ -37,6 +40,7 @@ images stream through it, so the default build runs without PSRAM.
 | ESP32-S2 | `./image.sh s2`                         | Wi-Fi    | full speed | S2 Mini, in use  |
 | ESP32-P4 | `./image.sh p4`                         | Ethernet | high speed | builds, untested |
 | ESP32-C6 | `./image.sh c6`                         | Wi-Fi    | none       | XIAO ESP32C6     |
+| ESP32-C5 | `./image.sh c5`                         | Wi-Fi    | none       | ESP32-C5-Zero    |
 
 - **ESP32-S3:** the build needs no PSRAM and runs on every S3 module. `./image.sh psram`
   makes one that also puts octal PSRAM (N8R8, N16R8) to use; nothing needs it yet, so
@@ -73,6 +77,22 @@ images stream through it, so the default build runs without PSRAM.
   | D3       | GPIO21 | flash VCC                  | D9       | GPIO20 | flash DO                 |
   | D4       | GPIO22 | UART TX, to the camera's RX| D10      | GPIO18 | boot pin, flash DI       |
   | D5       | GPIO23 | UART RX, from its TX       |          |        |                          |
+- **ESP32-C5:** no USB host either, so the same as the C6: no camera USB and no dfu-remote
+  daemon, everything else. Wi-Fi on 2.4 and 5 GHz. The pins are those of the Waveshare
+  ESP32-C5-Zero (an ESP32-C5HF4: 4 MB flash, no PSRAM), whose edge brings out GPIO1 to 10:
+  the S2's and S3's numbers fit, clear of the C5's strapping pins (GPIO2, 3, 7 and 25 to
+  28), with the clip's HOLD on GPIO10. The board's antenna switch (GPIO26, pulled up) is
+  left alone, which selects the onboard antenna. Its USB-C port powers it and carries the
+  unit's own log, which leaves UART0 for a second console. Reflashing it over that port:
+  `esptool --chip esp32c5 write-flash 0x0 full.bin`.
+
+  | C5-Zero pin | Use                        | C5-Zero pin | Use                          |
+  |-------------|----------------------------|-------------|------------------------------|
+  | GP1         | UART TX, to the camera's RX| GP6         | BOOTSEL                      |
+  | GP2         | UART RX, from its TX       | GP7         | flash CLK                    |
+  | GP3         | flash VCC                  | GP8         | flash DO                     |
+  | GP4         | camera power               | GP9         | boot pin, flash DI           |
+  | GP5         | flash CS                   | GP10        | flash HOLD                   |
 
 ## Wiring
 
@@ -183,14 +203,16 @@ local build's `bootloader.bin` at 0x0, `partition-table.bin` at 0x8000 and `app.
 0x20000 instead, after the same `erase_region`.
 
 The images are built for 4 MB of flash and boot on 4, 8 and 16 MB modules. CI builds all
-three on every push and publishes them when a `v*` tag is pushed.
+three on every push and publishes them when a `v*` tag is pushed. The C5 and C6 builds are
+not in releases yet: build them locally ([Building](#building)).
 
 ## Building
 
 Requirements:
 
 - The Rust toolchain from [espup](https://github.com/esp-rs/espup) (`channel = "esp"`),
-  which has the Xtensa targets of the S2 and S3 and the P4's `riscv32imafc-esp-espidf`,
+  which has the Xtensa targets of the S2 and S3, the P4's `riscv32imafc-esp-espidf` and the
+  C5's and C6's `riscv32imac-esp-espidf`,
   plus `ldproxy` and `espflash` (`cargo install ldproxy espflash`).
 - ESP-IDF v5.5.5, at `~/esp/esp-idf-v5.5.5` by default (`env.sh` sets `IDF_PATH`).
 
@@ -203,6 +225,7 @@ Cargo fetches the daemon, the DFU core and the ESP-IDF USB host backend from
 ./image.sh s2       # ESP32-S2, images/s2/
 ./image.sh p4       # ESP32-P4, images/p4/
 ./image.sh c6       # ESP32-C6 (XIAO ESP32C6), no USB, images/c6/
+./image.sh c5       # ESP32-C5 (ESP32-C5-Zero), no USB, images/c5/
 ```
 
 The first build of each compiles ESP-IDF and takes a while; each builds in a target
@@ -276,9 +299,9 @@ and restarts into the setup portal. Erasing the NVS partition (`esptool.py erase
   board. The unit guesses its board from the chip (an S3 with flash in its package is a
   Super Mini); a board picked here is kept on the unit, for every browser, and
   `curl -X POST 'http://<host>.local/api/board?board=xiao'` does the same.
-- **Settings**: the UARTs, the camera at startup, BOOTSEL and the USB port, the terminal's
-  colors and where it sits, the Wi-Fi link and TX power, firmware updates and a restart of
-  the backpack.
+- **Settings**: the UARTs, the camera at startup, BOOTSEL, the USB port and the USB network
+  adapter, the terminal's colors and where it sits, the Wi-Fi link and TX power, firmware
+  updates and a restart of the backpack.
 
 The header shows the unit's Wi-Fi signal, the chip's temperature and its uptime (hover it
 for why it last started). While the dfu-remote daemon works on the camera, a pill beside
@@ -470,6 +493,42 @@ takes them back.
   wire alone can upset the camera's link: keep D+ and D- short, or switch them with a USB
   switch IC.
 - On the P4, only the port powers down: its high-speed PHY stays on the lines.
+
+#### USB network adapter
+
+On the S2 and S3 the camera's USB port can be a network adapter for the camera instead of
+its USB host: Settings > Camera > USB network adapter, or
+
+```sh
+curl -X POST 'http://<host>.local/api/camera?usb_adapter=on'    # off for DFU again
+```
+
+The setting is saved and applied by a restart of the backpack that keeps the camera
+powered. With it on, the backpack is an ASIX AX88772 USB Ethernet adapter, the chip whose
+drivers U-Boot (`asix`, in thingino's builds) and Linux (`asix`) already have, so the camera
+needs nothing new:
+
+```
+=> usb start
+Bus usb@b3500000: 2 USB Device(s) found
+=> dhcp
+DHCP client bound to address 192.168.1.50 (3331 ms)
+```
+
+- The camera is on your network as a client of its own: its frames are bridged onto the
+  backpack's Wi-Fi, and your network's DHCP server gives it an address, so `tftp`, `nfs`
+  and `ping` work from U-Boot, and SSH to it from the LAN.
+- A Wi-Fi client sends from its own MAC only, so the camera's frames leave under the
+  backpack's: in the Ethernet header, ARP and the DHCP request, which also carries a client
+  identifier of the camera's own, so the server leases it an address apart from the
+  backpack's. The access point sees one station with two addresses; most allow it.
+- IPv4 only: the camera's IPv6 is dropped, as two stacks behind one MAC would clash.
+- Full-speed USB: about 6 Mbit/s each way on an S3, 3 to 4 on an S2.
+- The camera's USB must be a host, as its U-Boot and Linux make it for a USB Ethernet
+  adapter. There is no DFU while the adapter is on: the dfu-remote daemon does not run,
+  the DFU section leaves the status page, and `bootrom` and the USB port setting are
+  refused until it is switched off.
+- `/api/camera` reports the setting as `usb_adapter`.
 
 ### Flash chip
 
@@ -693,6 +752,11 @@ type into its console, cut its power, and replace the unit's own firmware. Keep 
 network you trust.
 
 ## Troubleshooting
+
+- **No address for the camera through the USB network adapter**: the access point refuses
+  a second address on a station's MAC (some enterprise ones do), or the camera's USB is not
+  a host. The backpack's log shows `bridge: host MAC` once the camera sends, and `bridge:
+  host has` with its address once the DHCP server acknowledges it.
 
 - **Brownouts at Wi-Fi start-up** (`BOD` in the log, reset loops): the radio's calibration
   is the current peak. After a brownout reset the radio comes up at 13 dBm instead of 20,
