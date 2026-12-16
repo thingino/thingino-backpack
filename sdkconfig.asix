@@ -1,5 +1,0 @@
-# The ASIX spike: whatever is on the USB link reaches the LAN and beyond through the
-# backpack's Wi-Fi address (NAPT), and port forwards can reach it back.
-CONFIG_LWIP_IP_FORWARD=y
-CONFIG_LWIP_IPV4_NAPT=y
-CONFIG_LWIP_IPV4_NAPT_PORTMAP=y

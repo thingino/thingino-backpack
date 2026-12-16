@@ -22,8 +22,6 @@
 
 static const char *TAG = "bridge";
 
-volatile uint32_t br_up_ok, br_up_fail, br_down;
-
 #define ETH_HLEN 14
 #define ETHERTYPE_IP 0x0800
 #define ETHERTYPE_ARP 0x0806
@@ -170,11 +168,7 @@ void bridge_from_host(const uint8_t *in, size_t len)
             host_ip = src;
         }
     }
-    if (esp_wifi_internal_tx(WIFI_IF_STA, f, len) == 0) {
-        br_up_ok++;
-    } else {
-        br_up_fail++;
-    }
+    esp_wifi_internal_tx(WIFI_IF_STA, f, len);
     free(f);
 }
 
@@ -242,7 +236,6 @@ static void to_host(const uint8_t *in, size_t len)
             at += 2 + f[at + 1];
         }
     }
-    br_down++;
     asix_to_host(f, len);
     free(f);
 }

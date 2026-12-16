@@ -95,6 +95,18 @@ const BOOTSEL_HIGH: &str = "bootsel_high";
 const USB_OFF: &str = "usb_off";
 /// Set: the backpack enters the bootrom at every start of its own.
 const BOOTROM_START: &str = "bootrom_start";
+/// Set: the camera's USB port is an ASIX network adapter for the camera, not the USB host.
+const USB_ADAPTER: &str = "usb_adapter";
+
+/// Whether the camera's USB port is set to be the network adapter, read at start.
+#[cfg(feature = "usb")]
+pub fn adapter_saved(nvs: &EspDefaultNvsPartition) -> bool {
+    EspNvs::new(nvs.clone(), NAMESPACE, true)
+        .and_then(|store| store.get_u8(USB_ADAPTER))
+        .ok()
+        .flatten()
+        == Some(1)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -260,6 +272,8 @@ pub struct Status {
     pub bootrom_at_start: bool,
     /// The bootloader on the unit holds the boot pin from power-up for it.
     pub early_hold: bool,
+    /// The camera's USB port is the network adapter, from this boot.
+    pub adapter: bool,
 }
 
 /// The flash chip, lent to the flash programmer: the camera's power stays as it is, and the
@@ -279,8 +293,9 @@ type Request = (Action, SyncSender<Result<String, String>>);
 pub struct Camera {
     pins: Pins,
     state: Mutex<State>,
+    /// None when the port is the network adapter.
     #[cfg(feature = "usb")]
-    host: UsbHost,
+    host: Option<UsbHost>,
     requests: Sender<Request>,
     recoveries: AtomicU32,
     nvs: EspDefaultNvsPartition,
@@ -292,7 +307,7 @@ pub fn start(
     power: impl OutputPin + 'static,
     boot: impl OutputPin + 'static,
     bootsel: impl OutputPin + 'static,
-    #[cfg(feature = "usb")] host: UsbHost,
+    #[cfg(feature = "usb")] host: Option<UsbHost>,
     nvs: EspDefaultNvsPartition,
 ) -> Result<Arc<Camera>, String> {
     let pins = Pins {
@@ -311,8 +326,8 @@ pub fn start(
         warn!("camera: reading the USB setting: {err}");
         None
     }) != Some(1);
-    // No USB port to hold.
-    let usb_on = usb_on && cfg!(feature = "usb");
+    // No USB port to hold, or it is the network adapter's.
+    let usb_on = usb_on && cfg!(feature = "usb") && !crate::adapter();
     let saved = EspNvs::new(nvs.clone(), NAMESPACE, true).and_then(|store| store.get_u8(BOOTROM_START));
     let bootrom_at_start = saved.unwrap_or_else(|err| {
         warn!("camera: reading the startup setting: {err}");
@@ -385,7 +400,7 @@ pub fn start(
     camera.state().bootsel(&camera.pins);
     // The library came up with the lines held.
     #[cfg(feature = "usb")]
-    if !usb_on {
+    if !usb_on && !crate::adapter() {
         if let Err(err) = usb::connect(false) {
             warn!("camera: letting go of USB: {err}");
         }
@@ -451,15 +466,17 @@ impl Camera {
         };
         // What the USB library read at enumeration: nothing goes over the bus for it.
         #[cfg(feature = "usb")]
-        let usb_ids = block_on(self.host.list()).map_or_else(
-            |_| Vec::new(),
-            |found| {
-                found
-                    .iter()
-                    .map(|device| (device.descriptors.vendor_id, device.descriptors.product_id))
-                    .collect()
-            },
-        );
+        let usb_ids = self.host.as_ref().map_or_else(Vec::new, |host| {
+            block_on(host.list()).map_or_else(
+                |_| Vec::new(),
+                |found| {
+                    found
+                        .iter()
+                        .map(|device| (device.descriptors.vendor_id, device.descriptors.product_id))
+                        .collect()
+                },
+            )
+        });
         #[cfg(not(feature = "usb"))]
         let usb_ids = Vec::new();
         let bootrom_at_start = EspNvs::new(self.nvs.clone(), NAMESPACE, true)
@@ -473,7 +490,7 @@ impl Camera {
             enumerated: self.enumerated(),
             usb_ids,
             #[cfg(feature = "usb")]
-            stuck_for: self.host.stuck_for(),
+            stuck_for: self.host.as_ref().and_then(UsbHost::stuck_for),
             #[cfg(not(feature = "usb"))]
             stuck_for: None,
             recoveries: self.recoveries.load(Ordering::Relaxed),
@@ -483,6 +500,7 @@ impl Camera {
             usb_fought,
             bootrom_at_start,
             early_hold,
+            adapter: crate::adapter(),
         }
     }
 
@@ -515,10 +533,29 @@ impl Camera {
         Err("this backpack has no USB host".into())
     }
 
+    /// Makes the camera's USB port the network adapter, or the USB host for DFU again, and
+    /// restarts into it with the camera's power held.
+    pub fn set_adapter(&self, on: bool) -> Result<String, String> {
+        if !cfg!(all(feature = "usb", any(esp32s2, esp32s3))) {
+            return Err("this backpack's chip cannot be a USB network adapter".into());
+        }
+        let store = EspNvs::new(self.nvs.clone(), NAMESPACE, true).map_err(|err| format!("opening NVS: {err}"))?;
+        store.set_u8(USB_ADAPTER, u8::from(on)).map_err(|err| format!("saving the setting: {err}"))?;
+        info!("camera: USB {} from the next start", if on { "network adapter" } else { "host for DFU" });
+        self.restart();
+        Ok(format!(
+            "Restarting with the camera's USB port as {}; the camera keeps its power",
+            if on { "a network adapter" } else { "the USB host for DFU" }
+        ))
+    }
+
     /// Holds the camera's USB lines or lets go of them, at once and for every boot after,
     /// answering what to tell the user.
     #[cfg(feature = "usb")]
     pub fn set_usb(&self, on: bool) -> Result<String, String> {
+        if crate::adapter() {
+            return Err("the camera's USB port is the network adapter: switch it back to DFU in Settings first".into());
+        }
         let mut state = self.state();
         usb::connect(on).map_err(|err| format!("USB port: {err}"))?;
         state.usb_on = on;
@@ -695,6 +732,9 @@ impl Camera {
     }
 
     fn bootrom(&self) -> Result<String, String> {
+        if crate::adapter() {
+            return Err("the camera's USB port is the network adapter: switch it back to DFU in Settings first".into());
+        }
         if cfg!(feature = "usb") && !self.state().usb_on {
             return Err("USB is disconnected, and the bootrom only shows up on USB: connect it first".into());
         }
@@ -754,7 +794,7 @@ impl Camera {
         if early {
             let deadline = Instant::now() + BOOTROM_WITHIN;
             while Instant::now() < deadline {
-                if !self.host.enumerated().is_empty() {
+                if self.enumerated() > 0 {
                     self.state().boot(&self.pins, false);
                     // SAFETY: a plain read of the log clock, which starts at power-up.
                     let ms = unsafe { sys::esp_log_timestamp() };
@@ -840,7 +880,7 @@ impl Camera {
     /// Devices on the camera's USB bus; none without USB.
     fn enumerated(&self) -> usize {
         #[cfg(feature = "usb")]
-        return self.host.enumerated().len();
+        return self.host.as_ref().map_or(0, |host| host.enumerated().len());
         #[cfg(not(feature = "usb"))]
         0
     }
@@ -857,12 +897,13 @@ impl Camera {
         // A fighting device is listed for a moment at a time, often between two looks. The
         // library hands out addresses in rising order, so a jump from the highest seen counts
         // the devices that came and went unseen.
-        let listed = self.host.enumerated();
+        let Some(host) = &self.host else { return };
+        let listed = host.enumerated();
         // A bootrom or a thingino gadget is what DFU is for: it never counts, and the lines
         // are never let go of while one is on the bus, however fast it re-enumerates. The
         // descriptors are read only when something new appears; nothing goes over the bus.
         if listed.iter().any(|address| !state.seen.contains(address)) {
-            let ingenic = block_on(self.host.list())
+            let ingenic = block_on(host.list())
                 .is_ok_and(|found| found.iter().any(|device| tdfu_usb::vid::is_ingenic(device.descriptors.vendor_id)));
             if ingenic {
                 state.highest = state.highest.max(listed.iter().copied().max().unwrap_or(0));
@@ -972,13 +1013,11 @@ impl Recovery {
 
     #[cfg(feature = "usb")]
     fn recover(&mut self, camera: &Camera, now: Instant) {
-        let reason = if let Some(stuck) = camera.host.stuck_for().filter(|stuck| *stuck >= STUCK_LIMIT) {
+        let Some(host) = &camera.host else { return };
+        let reason = if let Some(stuck) = host.stuck_for().filter(|stuck| *stuck >= STUCK_LIMIT) {
             format!("a USB control transfer has gone unanswered for {} s", stuck.as_secs())
-        } else if camera.host.failed_enumerations() >= FAILED_ENUMERATIONS {
-            format!(
-                "{} port power cycles have not got it enumerated",
-                camera.host.failed_enumerations()
-            )
+        } else if host.failed_enumerations() >= FAILED_ENUMERATIONS {
+            format!("{} port power cycles have not got it enumerated", host.failed_enumerations())
         } else {
             return;
         };

@@ -45,11 +45,23 @@ use tdfu_usb::espidf::UsbHost;
 #[cfg(feature = "usb")]
 pub static DFU_ACTIVITY: std::sync::OnceLock<tdfu_daemon::commands::state::ActivityWatch> = std::sync::OnceLock::new();
 
-/// The dfu-remote daemon's port, in a build that has it.
-#[cfg(feature = "usb")]
-pub const DFU_PORT: Option<u16> = Some(tdfu_daemon::DEFAULT_PORT);
-#[cfg(not(feature = "usb"))]
-pub const DFU_PORT: Option<u16> = None;
+/// Set at start when the camera's USB port is the ASIX network adapter instead of the USB
+/// host (Settings): then there is no dfu-remote daemon.
+static ADAPTER: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Whether the camera's USB port is the network adapter, from this boot.
+pub fn adapter() -> bool {
+    ADAPTER.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// The dfu-remote daemon's port, when this boot runs it.
+pub fn dfu_port() -> Option<u16> {
+    #[cfg(feature = "usb")]
+    if !adapter() {
+        return Some(tdfu_daemon::DEFAULT_PORT);
+    }
+    None
+}
 
 mod boot_hold;
 mod bootlog;
@@ -150,6 +162,10 @@ fn run() -> Result<(), String> {
     // which would go to the camera's console.
     #[cfg(esp32c6)]
     let (tx, rx) = (peripherals.pins.gpio22, peripherals.pins.gpio23);
+    // The ESP32-C5-Zero brings out GPIO1 to 10 on its edge: the S2's and S3's pinout fits,
+    // clear of the C5's strapping pins for the camera's power and boot pin.
+    #[cfg(esp32c5)]
+    let (tx, rx) = (peripherals.pins.gpio1, peripherals.pins.gpio2);
     let uarts = console::settings(&nvs);
     bootlog::load(&nvs);
     let first = console::line(0, peripherals.uart1, tx, rx, uarts.bauds[0])?;
@@ -202,6 +218,8 @@ fn run() -> Result<(), String> {
     let (power, boot) = (peripherals.pins.gpio20, peripherals.pins.gpio21);
     #[cfg(esp32c6)]
     let (power, boot) = (peripherals.pins.gpio0, peripherals.pins.gpio18);
+    #[cfg(esp32c5)]
+    let (power, boot) = (peripherals.pins.gpio4, peripherals.pins.gpio9);
     // The SoC's boot select, on boards that bring it out instead of using the flash's DI.
     #[cfg(any(esp32s2, esp32s3))]
     let bootsel = peripherals.pins.gpio6;
@@ -209,6 +227,8 @@ fn run() -> Result<(), String> {
     let bootsel = peripherals.pins.gpio48;
     #[cfg(esp32c6)]
     let bootsel = peripherals.pins.gpio1;
+    #[cfg(esp32c5)]
+    let bootsel = peripherals.pins.gpio6;
     // The clip on the camera's flash chip for flashrom: CS, CLK and MISO. MOSI is the boot
     // pin, on the flash's DI already. The P4's are placeholders too.
     #[cfg(any(esp32s2, esp32s3))]
@@ -217,6 +237,8 @@ fn run() -> Result<(), String> {
     let (cs, clk, miso) = (peripherals.pins.gpio45, peripherals.pins.gpio46, peripherals.pins.gpio47);
     #[cfg(esp32c6)]
     let (cs, clk, miso) = (peripherals.pins.gpio2, peripherals.pins.gpio19, peripherals.pins.gpio20);
+    #[cfg(esp32c5)]
+    let (cs, clk, miso) = (peripherals.pins.gpio5, peripherals.pins.gpio7, peripherals.pins.gpio8);
     // The flash's VCC and HOLD (pins 8 and 7), driven only while flashrom works, for a
     // backpack soldered to the camera's flash. GPIO44 is an edge pin of the XIAO, Super Mini
     // and S3-Zero, and an input from reset on, where GPIO43 carries the ROM's log. The S2
@@ -230,8 +252,17 @@ fn run() -> Result<(), String> {
     // GPIO17 (D7) is an input from reset, as GPIO44 is on the S3.
     #[cfg(esp32c6)]
     let (vcc, hold) = (peripherals.pins.gpio21, peripherals.pins.gpio17);
+    #[cfg(esp32c5)]
+    let (vcc, hold) = (peripherals.pins.gpio3, peripherals.pins.gpio10);
+    // The camera's USB port is the USB host for DFU or, set in Settings, an ASIX USB Ethernet
+    // adapter for the camera (components/asixdev): one or the other, from boot.
     #[cfg(feature = "usb")]
-    let host = UsbHost::install().map_err(|err| err.to_string())?;
+    let host = if cfg!(any(esp32s2, esp32s3)) && camera::adapter_saved(&nvs) {
+        ADAPTER.store(true, core::sync::atomic::Ordering::Relaxed);
+        None
+    } else {
+        Some(UsbHost::install().map_err(|err| err.to_string())?)
+    };
     #[cfg(feature = "usb")]
     let camera = camera::start(power, boot, bootsel, host.clone(), nvs.clone())?;
     #[cfg(not(feature = "usb"))]
@@ -257,7 +288,7 @@ fn run() -> Result<(), String> {
             lines.push(console::line(1, peripherals.uart0, cs, miso, uarts.bauds[1])?);
         }
         // The C6's log is on its USB-C port, so UART0 is free.
-        #[cfg(esp32c6)]
+        #[cfg(any(esp32c5, esp32c6))]
         lines.push(console::line(1, peripherals.uart0, cs, miso, uarts.bauds[1])?);
         #[cfg(esp32p4)]
         {
@@ -292,37 +323,38 @@ fn run() -> Result<(), String> {
     .map_err(|err| err.to_string())?;
     // Without it the rest of the unit still works, and stays reachable to say why.
     #[cfg(feature = "usb")]
-    if let Err(err) = std::thread::Builder::new()
-        .name("dfu-remote".into())
-        .stack_size(DAEMON_STACK)
-        .spawn(move || daemon(host))
-    {
-        error!("dfu-remote: no {} KB stack for it: {err}", DAEMON_STACK / 1024);
-        memory_report("without the daemon");
+    if let Some(host) = host {
+        if let Err(err) = std::thread::Builder::new()
+            .name("dfu-remote".into())
+            .stack_size(DAEMON_STACK)
+            .spawn(move || daemon(host))
+        {
+            error!("dfu-remote: no {} KB stack for it: {err}", DAEMON_STACK / 1024);
+            memory_report("without the daemon");
+        }
     }
-    #[cfg(feature = "asixnet")]
-    {
+    #[cfg(all(feature = "usb", any(esp32s2, esp32s3)))]
+    if adapter() {
         unsafe extern "C" {
-            fn asixdev_start(bridge: bool) -> sys::esp_err_t;
+            fn asixdev_start() -> sys::esp_err_t;
         }
         // SAFETY: called once, after the network stack is up.
-        match unsafe { asixdev_start(cfg!(feature = "asixbridge")) } {
-            0 if cfg!(feature = "asixbridge") => info!("asix: the camera's USB port is an AX88772 adapter, bridged onto Wi-Fi"),
-            0 => info!("asix: the camera's USB port is an AX88772 adapter on 192.168.7.0/24"),
-            err => error!("asix: no adapter: error {err}"),
+        match unsafe { asixdev_start() } {
+            0 => info!("camera USB: an ASIX network adapter for the camera, bridged onto Wi-Fi"),
+            err => error!("camera USB: the network adapter did not start: error {err}"),
         }
     }
     #[cfg(esp32s2)]
     ThreadSpawnConfiguration::default().set().map_err(|err| err.to_string())?;
     // With no daemon the memory reports run on a thread of their own.
-    #[cfg(not(feature = "usb"))]
-    spawn_named(c"reports", 3072, reports)?;
+    if dfu_port().is_none() {
+        spawn_named(c"reports", 3072, reports)?;
+    }
     // These run for the life of the firmware, which the main task does not.
     core::mem::forget((eventfs, network, status));
     Ok(())
 }
 
-#[cfg(not(feature = "usb"))]
 fn reports() {
     let mut reports = 0u32;
     loop {

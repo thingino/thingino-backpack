@@ -37,12 +37,6 @@ default = ["usb"]
 # The camera's USB: the host port, entering the bootrom by watching for it, and the
 # dfu-remote daemon. The ESP32-C6 has no USB host, and builds without it (`image.sh c6`).
 usb = ["dep:tdfu-usb", "dep:tdfu-daemon", "dep:tokio"]
-# Spike: the camera's USB port as an ASIX AX88772 USB Ethernet adapter instead of a USB host
-# (components/asixdev). Builds without `usb`: `image.sh asix` or `image.sh s2asix`.
-asixnet = []
-# With asixnet: the camera on the Wi-Fi network under the backpack's MAC, instead of NAT
-# (components/asixdev/bridge.c). `image.sh asixbr`.
-asixbridge = ["asixnet"]
 
 [build-dependencies]
 embuild = "0.33"
@@ -55,6 +49,7 @@ flate2 = "1"
 remote_component = { name = "espressif/mdns", version = "1.8" }
 
 # ESP-IDF's USB host library with two aborts on a misbehaving bus fixed (components/usb/
-# THINGINO.md); a component of the same name here takes the place of ESP-IDF's.
+# THINGINO.md); a component of the same name here takes the place of ESP-IDF's. And the
+# ASIX USB Ethernet adapter the camera's port can be instead (components/asixdev).
 [[package.metadata.esp-idf-sys.extra_components]]
 component_dirs = ["components/usb", "components/asixdev"]

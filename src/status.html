@@ -313,6 +313,11 @@ footer .v { color: var(--ink2); }
       <span class="seg" data-setting="usb_port"><button data-v="on">Connected</button><button data-v="off">Disconnected</button></span>
       <span class="help">Disconnected powers the port down and lets go of the lines, for a camera whose SoC hosts a USB Wi-Fi module on them. Entering the bootrom needs it connected.</span>
     </div>
+    <div class="setting" id="adapter-setting" hidden>
+      <span class="name">USB network adapter</span>
+      <span class="seg" data-setting="usb_adapter" data-confirm="The backpack restarts, keeping the camera powered."><button data-v="off">Off</button><button data-v="on">On</button></span>
+      <span class="help">On, the backpack is a USB Ethernet adapter (an ASIX AX88772) for the camera instead of its USB host: the camera's U-Boot (<code>usb start; dhcp</code>) and Linux get an address from your network through the backpack's Wi-Fi. No DFU while it is on. Changing it restarts the backpack.</span>
+    </div>
   </div>
 </section>
 <section class="card">
@@ -779,6 +784,7 @@ async function pollCamera() {
   $('lent-badge').className = 'badge ' + (s.flash_lent ? 'warn' : '');
   seg(document.querySelector('[data-setting="bootsel"]'), s.bootsel);
   seg(document.querySelector('[data-setting="usb_port"]'), s.usb_port);
+  if (s.usb_adapter) seg(document.querySelector('[data-setting="usb_adapter"]'), s.usb_adapter);
   blShow(s.bootlog);
   if (s.bootlog_s) seg($('bl-window'), String(s.bootlog_s));
   if (s.startup) seg(document.querySelector('[data-setting="startup"]'), s.startup);
@@ -858,7 +864,10 @@ async function init() {
   $('foot-v').textContent = info.version;
   const host = info.name + '.local';
   $('dfu-cmds').innerHTML = cmd('thingino-dfu --host ' + host + ':' + info.ports.dfu + ' -l');
-  // A build without USB (the ESP32-C6's) has no daemon and no camera USB.
+  // The S2 and S3 can be a USB network adapter for the camera.
+  $('adapter-setting').hidden = !['esp32s2', 'esp32s3'].includes(info.chip);
+  // A build without USB (the ESP32-C6's), or one whose port is the network adapter, has no
+  // daemon and no camera USB host.
   if (info.ports.dfu === null) {
     for (const id of ['dfu-cmds', 'st-usb']) $(id).closest(id === 'st-usb' ? '.stat' : '.card').hidden = true;
     document.querySelector('[data-setting="usb_port"]').closest('.setting').hidden = true;
@@ -913,6 +922,7 @@ for (const el of document.querySelectorAll('[data-setting]')) {
   el.onclick = async (e) => {
     const b = e.target.closest('button');
     if (!b || b.classList.contains('sel')) return;
+    if (el.dataset.confirm && !confirm(el.dataset.confirm)) return;
     const r = await act('/api/camera?' + el.dataset.setting + '=' + b.dataset.v);
     if (r.ok) seg(el, b.dataset.v);
     pollCamera();

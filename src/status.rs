@@ -33,6 +33,10 @@
 //!   on every boot after. Same answers.
 //! * `POST /api/camera?usb_port=on` or `off`: whether the backpack holds the camera's USB
 //!   lines, now and on every boot after (see [`crate::usb`]). Same answers.
+//! * `POST /api/camera?usb_adapter=on` or `off`, on the S2 and S3: the camera's USB port as
+//!   an ASIX USB Ethernet adapter bridged onto Wi-Fi (components/asixdev) instead of the USB
+//!   host and the dfu-remote daemon, saved and applied by a restart that keeps the camera's
+//!   power. `GET /api/camera` reports it (`usb_adapter`). Same answers.
 //! * `GET /api/flash`: whether the flash programmer drives the chip's VCC and HOLD, as JSON.
 //! * `POST /api/flash?vcc=driven|alone&hold=driven|alone`, either or both: what it drives
 //!   from the next flashrom session on, and on every boot after. Same answers.
@@ -321,6 +325,14 @@ pub fn start(hostname: &str, camera: Arc<Camera>, wifi: Option<Wifi>, nvs: EspDe
         .fn_handler("/api/camera", Method::Post, move |req: Request<&mut EspHttpConnection<'_>>| {
             let query = req.uri().split_once('?').map_or("", |(_, query)| query);
             let field = |name: &str| query.split('&').find_map(|pair| pair.strip_prefix(name));
+            if let Some(adapter) = field("usb_adapter=") {
+                let result = match adapter {
+                    "on" => camera.set_adapter(true),
+                    "off" => camera.set_adapter(false),
+                    _ => Err("usb_adapter must be on or off".into()),
+                };
+                return json(req, &answer(result));
+            }
             if let Some(port) = field("usb_port=") {
                 let result = match port {
                     "on" => camera.set_usb(true),
@@ -458,7 +470,7 @@ pub(crate) fn endpoints() -> Vec<String> {
 
 /// An address with the dfu-remote port, where the build has the daemon.
 fn with_port(address: String) -> String {
-    match crate::DFU_PORT {
+    match crate::dfu_port() {
         Some(port) => format!("{address}:{port}"),
         None => address,
     }
@@ -479,7 +491,7 @@ const FONTS: [(&str, &[u8]); 2] = [
 /// `camera` is the power, boot pin and BOOTSEL GPIOs.
 fn info_json(hostname: &str, camera: (i32, i32, i32), wifi: bool) -> String {
     let (tx, rx) = console::pins();
-    let dfu = crate::DFU_PORT.map_or_else(|| "null".to_owned(), |port| port.to_string());
+    let dfu = crate::dfu_port().map_or_else(|| "null".to_owned(), |port| port.to_string());
     let endpoints = endpoints().iter().map(|at| format!(r#""{}""#, json_escape(at))).collect::<Vec<_>>().join(",");
     let clip = serprog::pins().map_or_else(
         || "null".to_owned(),
@@ -583,6 +595,11 @@ fn guessed_board() -> &'static str {
 fn guessed_board() -> &'static str {
     "xiao_c6"
 }
+/// The C5 build's pins are on the ESP32-C5-Zero's edge.
+#[cfg(esp32c5)]
+fn guessed_board() -> &'static str {
+    "c5_zero"
+}
 
 /// Why the unit last started: `power-on`, or a crash, a watchdog or a brownout.
 fn reset_reason() -> &'static str {
@@ -606,7 +623,7 @@ fn reset_reason() -> &'static str {
 const USB_PINS: &str = r#""usb_dm":19,"usb_dp":20,"usb":"GPIO19, GPIO20""#;
 #[cfg(esp32p4)]
 const USB_PINS: &str = r#""usb":"USB 2.0 HS""#;
-#[cfg(esp32c6)]
+#[cfg(any(esp32c5, esp32c6))]
 const USB_PINS: &str = r#""usb":null"#;
 
 /// The chip ESP-IDF was built for, `esp32s3` and the like.
@@ -637,7 +654,7 @@ fn dfu_json() -> String {
 
 fn camera_json(status: &camera::Status) -> String {
     format!(
-        r#"{{"power":"{}","boot_pin":"{}","usb_devices":{},"usb":[{}],"stuck_s":{},"recoveries":{},"flash_lent":{},"bootsel":"{}","usb_port":"{}","usb_fought":{},"startup":"{}","early_hold":{},"bootlog":{},"bootlog_s":{},"console":[{}],{}}}"#,
+        r#"{{"power":"{}","boot_pin":"{}","usb_devices":{},"usb":[{}],"stuck_s":{},"recoveries":{},"flash_lent":{},"bootsel":"{}","usb_port":"{}","usb_fought":{},"startup":"{}","early_hold":{},"usb_adapter":"{}","bootlog":{},"bootlog_s":{},"console":[{}],{}}}"#,
         if status.powered { "on" } else { "off" },
         if status.boot_held { "held" } else { "released" },
         status.enumerated,
@@ -650,6 +667,7 @@ fn camera_json(status: &camera::Status) -> String {
         status.usb_fought,
         if status.bootrom_at_start { "bootrom" } else { "normal" },
         status.early_hold,
+        if status.adapter { "on" } else { "off" },
         crate::bootlog::json(),
         crate::bootlog::window(),
         (0..console::LINES).map(|line| console::clients(line).to_string()).collect::<Vec<_>>().join(","),

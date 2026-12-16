@@ -1,7 +1,7 @@
 /*
  * The backpack as an ASIX AX88772 USB Ethernet adapter, so that a host whose drivers know
- * only real chips (U-Boot's asix.c, Linux's asix) gets a network: the backpack answers on
- * 192.168.7.1 and hands out addresses on that link by DHCP.
+ * only real chips (U-Boot's asix.c, Linux's asix) gets a network: its frames are bridged onto
+ * the backpack's Wi-Fi (bridge.c), and the network's DHCP server gives it an address.
  *
  * What the hosts need, from U-Boot's asix.c and Linux's asix driver: VID:PID 0b95:7720, one
  * interface with an interrupt IN, a bulk IN and a bulk OUT endpoint; vendor requests to the
@@ -13,9 +13,6 @@
 #include <string.h>
 #include "esp_log.h"
 #include "esp_mac.h"
-#include "esp_event.h"
-#include "esp_netif.h"
-#include "dhcpserver/dhcpserver.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
@@ -123,14 +120,9 @@ static uint16_t phy[32] = {
 static uint16_t rx_ctl, medium;
 static uint8_t node[6], multicast[8];
 
-static esp_netif_t *netif;
-static bool bridging;
 static QueueHandle_t tx_queue;
 static SemaphoreHandle_t tx_lock;
 static bool tx_busy, tx_zlp, mounted;
-/* For the stats line: frames from the host, frames queued for it, sent, dropped for a full
- * queue, and OUT transfers. */
-static volatile uint32_t st_from_host, st_to_host_q, st_sent, st_qfull, st_out_xfers, st_bad_hdr, st_out_rearm, st_out_arm_fail;
 /* When the send in flight started, for the stall watchdog; 0 when none is. */
 static TickType_t tx_since;
 
@@ -148,24 +140,6 @@ typedef struct {
     uint8_t data[];
 } frame_t;
 
-static void deliver(const uint8_t *data, size_t len)
-{
-    if (bridging) {
-        bridge_from_host(data, len);
-        return;
-    }
-    if (!netif || len < 14) {
-        return;
-    }
-    uint8_t *copy = malloc(len);
-    if (!copy) {
-        return;
-    }
-    memcpy(copy, data, len);
-    if (esp_netif_receive(netif, copy, len, copy) != ESP_OK) {
-        free(copy);
-    }
-}
 
 static void parse_rx(void)
 {
@@ -175,7 +149,6 @@ static void parse_rx(void)
         uint32_t header = h[0] | h[1] << 8 | (uint32_t)h[2] << 16 | (uint32_t)h[3] << 24;
         uint16_t len = header & 0x7ff;
         if (((~header >> 16) & 0x7ff) != len) {
-            st_bad_hdr++;
             ESP_LOGW(TAG, "bad frame header %08lx, dropping %u bytes", (unsigned long)header, (unsigned)(rx_len - at));
             rx_len = 0;
             return;
@@ -185,8 +158,7 @@ static void parse_rx(void)
         }
         /* A zero-length frame is Linux's padding after a transfer that would end on a packet. */
         if (len) {
-            st_from_host++;
-            deliver(h + 4, len);
+            bridge_from_host(h + 4, len);
         }
         at += 4 + len;
     }
@@ -213,7 +185,6 @@ static void tx_kick(uint8_t rhport)
         }
         tx_zlp = total % FS_PACKET == 0;
         if (usbd_edpt_claim(rhport, EP_IN)) {
-            st_sent++;
             tx_busy = true;
             /* Never 0, which means "none in flight"; never ahead of the tick count either. */
             TickType_t now = xTaskGetTickCount();
@@ -242,37 +213,11 @@ void asix_to_host(const uint8_t *frame, size_t len)
     memcpy(f->data, frame, len);
     if (xQueueSend(tx_queue, &f, 0) != pdTRUE) {
         /* Full: the send in flight drains it, or this kick starts one if none is. */
-        st_qfull++;
         free(f);
         usbd_defer_func(kick_deferred, NULL, false);
         return;
     }
-    st_to_host_q++;
     usbd_defer_func(kick_deferred, NULL, false);
-}
-
-static esp_err_t netif_transmit(void *handle, void *buffer, size_t len)
-{
-    if (!mounted || len > FRAME_MAX) {
-        return ESP_OK;
-    }
-    frame_t *f = malloc(sizeof(frame_t) + len);
-    if (!f) {
-        return ESP_ERR_NO_MEM;
-    }
-    f->len = len;
-    memcpy(f->data, buffer, len);
-    if (xQueueSend(tx_queue, &f, 0) != pdTRUE) {
-        free(f);
-        return ESP_OK;
-    }
-    usbd_defer_func(kick_deferred, NULL, false);
-    return ESP_OK;
-}
-
-static void netif_free_rx(void *handle, void *buffer)
-{
-    free(buffer);
 }
 
 /* ---- the class driver ---- */
@@ -344,7 +289,6 @@ static bool drv_control(uint8_t rhport, uint8_t stage, tusb_control_request_t co
 static bool drv_xfer(uint8_t rhport, uint8_t ep, xfer_result_t result, uint32_t n)
 {
     if (ep == EP_OUT) {
-        st_out_xfers++;
         if (result == XFER_RESULT_SUCCESS && rx_len + n <= sizeof(rx_stream)) {
             memcpy(rx_stream + rx_len, out_buf, n);
             rx_len += n;
@@ -352,9 +296,7 @@ static bool drv_xfer(uint8_t rhport, uint8_t ep, xfer_result_t result, uint32_t 
         } else if (result == XFER_RESULT_SUCCESS) {
             rx_len = 0;
         }
-        if (!usbd_edpt_xfer(rhport, EP_OUT, out_buf, sizeof(out_buf), false)) {
-            st_out_arm_fail++;
-        }
+        usbd_edpt_xfer(rhport, EP_OUT, out_buf, sizeof(out_buf), false);
     } else if (ep == EP_IN) {
         if (tx_zlp) {
             tx_zlp = false;
@@ -613,37 +555,16 @@ static void usb_task(void *arg)
         ESP_LOGE(TAG, "TinyUSB did not start");
         vTaskDelete(NULL);
     }
-    TickType_t stats_at = xTaskGetTickCount();
     for (;;) {
         tud_task_ext(100, false);
         /* The receive from the host must always be armed: a re-arm that failed would leave the
          * host's frames unread for good. */
         if (mounted && !usbd_edpt_busy(0, EP_OUT)) {
-            if (usbd_edpt_xfer(0, EP_OUT, out_buf, sizeof(out_buf), false)) {
-                st_out_rearm++;
-            }
+            usbd_edpt_xfer(0, EP_OUT, out_buf, sizeof(out_buf), false);
         }
 #if CONFIG_IDF_TARGET_ESP32S2 || CONFIG_IDF_TARGET_ESP32S3
         check_out_lost();
 #endif
-        if (xTaskGetTickCount() - stats_at >= pdMS_TO_TICKS(10000)) {
-            stats_at = xTaskGetTickCount();
-            ESP_LOGI(TAG, "stats: from host %lu (out xfers %lu, bad %lu, arm fail %lu, rearm %lu, out busy %d) -> wifi ok %lu fail %lu | wifi -> host %lu queued %lu sent %lu qfull %lu | busy %d since %lu q %u mounted %d"
-                     , (unsigned long)st_from_host, (unsigned long)st_out_xfers, (unsigned long)st_bad_hdr,
-                     (unsigned long)st_out_arm_fail, (unsigned long)st_out_rearm, usbd_edpt_busy(0, EP_OUT),
-                     (unsigned long)br_up_ok, (unsigned long)br_up_fail, (unsigned long)br_down,
-                     (unsigned long)st_to_host_q, (unsigned long)st_sent, (unsigned long)st_qfull, tx_busy,
-                     (unsigned long)(tx_since ? xTaskGetTickCount() - tx_since : 0), (unsigned)uxQueueMessagesWaiting(tx_queue), mounted
-            );
-#if CONFIG_IDF_TARGET_ESP32S2 || CONFIG_IDF_TARGET_ESP32S3
-            ESP_LOGI(TAG, "regs: doep3 ctl %08lx int %08lx tsiz %08lx | diep2 ctl %08lx int %08lx empmsk %08lx",
-                     (unsigned long)REG_READ(DOEPCTL3_REG), (unsigned long)REG_READ(DOEPINT3_REG), (unsigned long)REG_READ(DOEPTSIZ3_REG),
-                     (unsigned long)REG_READ(DIEPCTL2_REG), (unsigned long)REG_READ(DIEPINT2_REG), (unsigned long)REG_READ(DIEPEMPMSK_REG));
-            ESP_LOGI(TAG, "regs: gintsts %08lx gintmsk %08lx dctl %08lx doepmsk %08lx daintmsk %08lx grxfsiz %08lx",
-                     (unsigned long)REG_READ(OTG_BASE + 0x014), (unsigned long)REG_READ(OTG_BASE + 0x018), (unsigned long)REG_READ(OTG_BASE + 0x804),
-                     (unsigned long)REG_READ(OTG_BASE + 0x814), (unsigned long)REG_READ(OTG_BASE + 0x81c), (unsigned long)REG_READ(OTG_BASE + 0x024));
-#endif
-        }
 #if CONFIG_IDF_TARGET_ESP32S2 || CONFIG_IDF_TARGET_ESP32S3
         TickType_t since = tx_since, now = xTaskGetTickCount();
         if (since && now > since) {
@@ -653,50 +574,10 @@ static void usb_task(void *arg)
     }
 }
 
-typedef struct {
-    esp_netif_driver_base_t base;
-} asix_driver_t;
-
-static asix_driver_t netif_driver;
-
-static esp_err_t post_attach(esp_netif_t *esp_netif, void *args)
-{
-    asix_driver_t *d = args;
-    d->base.netif = esp_netif;
-    const esp_netif_driver_ifconfig_t cfg = {
-        .handle = d,
-        .transmit = netif_transmit,
-        .driver_free_rx_buffer = netif_free_rx,
-    };
-    return esp_netif_set_driver_config(esp_netif, &cfg);
-}
-
-/* The host's DNS server is the one the backpack got from the network it joined, once it
- * has one: set after the DHCP server runs, as starting it puts its own address there. */
-static void pass_dns(esp_netif_t *uplink)
-{
-    esp_netif_dns_info_t dns = {0};
-    if (!netif || !uplink || uplink == netif ||
-        esp_netif_get_dns_info(uplink, ESP_NETIF_DNS_MAIN, &dns) != ESP_OK || !dns.ip.u_addr.ip4.addr) {
-        return;
-    }
-    dhcps_offer_t offer = OFFER_DNS;
-    esp_netif_dhcps_stop(netif);
-    esp_netif_dhcps_option(netif, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER, &offer, sizeof(offer));
-    esp_netif_set_dns_info(netif, ESP_NETIF_DNS_MAIN, &dns);
-    esp_netif_dhcps_start(netif);
-    ESP_LOGI(TAG, "DNS for the link: " IPSTR, IP2STR(&dns.ip.u_addr.ip4));
-}
-
-static void on_got_ip(void *arg, esp_event_base_t base, int32_t id, void *data)
-{
-    pass_dns(((ip_event_got_ip_t *)data)->esp_netif);
-}
-
-esp_err_t asixdev_start(bool bridge)
+esp_err_t asixdev_start(void)
 {
     uint8_t mac[6];
-    ESP_ERROR_CHECK(esp_read_mac(mac, ESP_MAC_ETH));
+    esp_read_mac(mac, ESP_MAC_ETH);
     /* The host's MAC: the backpack's Ethernet MAC, one up and locally administered. */
     memcpy(node, mac, sizeof(node));
     node[0] |= 0x02;
@@ -707,46 +588,8 @@ esp_err_t asixdev_start(bool bridge)
     if (!tx_queue || !tx_lock) {
         return ESP_ERR_NO_MEM;
     }
-    bridging = bridge;
-    if (bridging) {
-        /* No link of the backpack's own: the host is on the Wi-Fi network directly. */
-        bridge_start();
-        goto usb;
-    }
+    bridge_start();
 
-    static const esp_netif_ip_info_t ip = {
-        .ip = {.addr = ESP_IP4TOADDR(192, 168, 7, 1)},
-        .netmask = {.addr = ESP_IP4TOADDR(255, 255, 255, 0)},
-        .gw = {.addr = ESP_IP4TOADDR(192, 168, 7, 1)},
-    };
-    esp_netif_inherent_config_t base = ESP_NETIF_INHERENT_DEFAULT_ETH();
-    base.if_key = "USB_ASIX";
-    base.if_desc = "usb";
-    base.route_prio = 5;
-    base.flags = ESP_NETIF_DHCP_SERVER | ESP_NETIF_FLAG_AUTOUP;
-    base.ip_info = &ip;
-    esp_netif_config_t cfg = {.base = &base, .stack = ESP_NETIF_NETSTACK_DEFAULT_ETH};
-    netif = esp_netif_new(&cfg);
-    if (!netif) {
-        return ESP_FAIL;
-    }
-    netif_driver.base.post_attach = post_attach;
-    ESP_ERROR_CHECK(esp_netif_attach(netif, &netif_driver));
-    ESP_ERROR_CHECK(esp_netif_set_mac(netif, mac));
-    esp_netif_action_start(netif, NULL, 0, NULL);
-    esp_netif_action_connected(netif, NULL, 0, NULL);
-    pass_dns(esp_netif_get_default_netif());
-    esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_got_ip, NULL);
-#if CONFIG_LWIP_IPV4_NAPT
-    /* Traffic from the link leaves through the uplink under the backpack's address. */
-    if (esp_netif_napt_enable(netif) != ESP_OK) {
-        ESP_LOGW(TAG, "NAPT did not start: the link reaches the backpack only");
-    } else {
-        ESP_LOGI(TAG, "NAPT on: the link reaches the network through the backpack");
-    }
-#endif
-
-usb:;
     const usb_phy_config_t phy_conf = {
         .controller = USB_PHY_CTRL_OTG,
         .target = USB_PHY_TARGET_INT,
@@ -763,7 +606,7 @@ usb:;
     if (xTaskCreatePinnedToCore(usb_task, "usbd", 4096, NULL, 20, NULL, portNUM_PROCESSORS - 1) != pdPASS) {
         return ESP_ERR_NO_MEM;
     }
-    ESP_LOGI(TAG, "AX88772 on USB; this end 192.168.7.1, the host's MAC %02x:%02x:%02x:%02x:%02x:%02x",
+    ESP_LOGI(TAG, "AX88772 on USB, bridged onto Wi-Fi; the host's MAC %02x:%02x:%02x:%02x:%02x:%02x",
              node[0], node[1], node[2], node[3], node[4], node[5]);
     return ESP_OK;
 }

@@ -10,6 +10,7 @@
 #   s2      ESP32-S2 with PSRAM (sdkconfig.esp32s2)
 #   p4      ESP32-P4 on Ethernet (sdkconfig.esp32p4)
 #   c6      ESP32-C6, the Seeed XIAO ESP32C6: no USB host, so no DFU (sdkconfig.esp32c6)
+#   c5      ESP32-C5, the Waveshare ESP32-C5-Zero: no USB host either (sdkconfig.esp32c5)
 set -e
 cd "$(dirname "$0")"
 . ./env.sh
@@ -22,11 +23,8 @@ psram) overlay=sdkconfig.psram ;;
 s2) chip=esp32s2 target=xtensa-esp32s2-espidf overlay=sdkconfig.esp32s2 ;;
 p4) chip=esp32p4 target=riscv32imafc-esp-espidf overlay=sdkconfig.esp32p4 ;;
 c6) chip=esp32c6 target=riscv32imac-esp-espidf overlay=sdkconfig.esp32c6 features=--no-default-features ;;
-asix) overlay=sdkconfig.asix features="--no-default-features --features asixnet" ;;
-asixbr) overlay=sdkconfig.defaults features="--no-default-features --features asixbridge" ;;
-s2asixbr) chip=esp32s2 target=xtensa-esp32s2-espidf overlay=sdkconfig.esp32s2 features="--no-default-features --features asixbridge" ;;
-s2asix) chip=esp32s2 target=xtensa-esp32s2-espidf overlay="sdkconfig.esp32s2;sdkconfig.asix" features="--no-default-features --features asixnet" ;;
-*) echo "usage: $0 [psram|s2|p4|c6]" >&2; exit 2 ;;
+c5) chip=esp32c5 target=riscv32imac-esp-espidf overlay=sdkconfig.esp32c5 features=--no-default-features ;;
+*) echo "usage: $0 [psram|s2|p4|c6|c5]" >&2; exit 2 ;;
 esac
 if [ -n "$1" ]; then
 	export CARGO_TARGET_DIR="target-$1"
