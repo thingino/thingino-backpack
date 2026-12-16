@@ -43,15 +43,15 @@ pub const PORT: u16 = 3000;
 pub const RFC2217_PORT: u16 = 2217;
 
 /// How many UARTs the chip has room for: the S2 has two in all, one of them the log's; the
-/// C6 has two, its log on USB.
-#[cfg(any(esp32s2, esp32c6))]
+/// C5 and C6 have two, their log on USB.
+#[cfg(any(esp32s2, esp32c5, esp32c6))]
 pub const LINES: usize = 2;
-#[cfg(not(any(esp32s2, esp32c6)))]
+#[cfg(not(any(esp32s2, esp32c5, esp32c6)))]
 pub const LINES: usize = 3;
 
 /// Each UART's TX and RX GPIOs, as `main` hands them out: UART 2 on the clip's CS and DO,
 /// UART 3 on its CLK and VCC.
-#[cfg(any(esp32s2, esp32s3))]
+#[cfg(any(esp32s2, esp32s3, esp32c5))]
 pub const PINS: [(i32, i32); 3] = [(1, 2), (5, 8), (7, 3)];
 #[cfg(esp32p4)]
 pub const PINS: [(i32, i32); 3] = [(22, 23), (45, 47), (46, 32)];

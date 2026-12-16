@@ -376,6 +376,7 @@ fn chip_name(id: u16) -> String {
         2 => "an esp32s2".into(),
         9 => "an esp32s3".into(),
         13 => "an esp32c6".into(),
+        23 => "an esp32c5".into(),
         18 => "an esp32p4".into(),
         id => format!("chip {id}"),
     }

@@ -1,0 +1,9 @@
+# ESP32-C5 (`./image.sh c5`), for the Waveshare ESP32-C5-Zero: one RISC-V core, Wi-Fi on
+# 2.4 and 5 GHz, 4 MB of flash and no PSRAM. Its USB is a serial and JTAG device only, with
+# no host, so the build leaves out the camera's USB and the dfu-remote daemon (the `usb`
+# feature), as the C6's does.
+
+# With no OTG controller the USB-C port is free for the backpack's own log, which leaves
+# UART0 for a second console.
+CONFIG_ESP_CONSOLE_UART_DEFAULT=n
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y

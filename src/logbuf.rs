@@ -35,12 +35,12 @@ unsafe extern "C" fn capture(fmt: *const c_char, args: sys::va_list) -> c_int {
     keep(&line[..len]);
     if !QUIET.load(Ordering::Relaxed) {
         // SAFETY: `line` is nul-terminated by vsnprintf.
-        #[cfg(not(esp32c6))]
+        #[cfg(not(any(esp32c5, esp32c6)))]
         unsafe { sys::esp_rom_printf(c"%s".as_ptr(), line.as_ptr()) };
-        // The C6's ROM cannot print to its USB serial port, where its log goes; ESP-IDF's
-        // console can.
+        // The C5's and C6's ROM cannot print to the USB serial port, where their log goes;
+        // ESP-IDF's console can.
         // SAFETY: as above.
-        #[cfg(esp32c6)]
+        #[cfg(any(esp32c5, esp32c6))]
         unsafe { sys::printf(c"%s".as_ptr(), line.as_ptr()) };
     }
     n

@@ -4,7 +4,7 @@ use std::path::Path;
 fn main() {
     // ESP-IDF's build passes the chip's name (esp32s3, esp32p4, ...) on as a cfg; the code
     // names each chip it builds for, so their cfgs are declared, set in a build or not.
-    println!("cargo::rustc-check-cfg=cfg(esp32s2, esp32s3, esp32p4, esp32c6, raw_panic)");
+    println!("cargo::rustc-check-cfg=cfg(esp32s2, esp32s3, esp32p4, esp32c5, esp32c6, raw_panic)");
     embuild::espidf::sysenv::output();
     // src/crash.rs keeps every crash's reason, ESP-IDF's own included. BACKPACK_RAW_PANIC=1
     // leaves ESP-IDF's handler alone, for debugging a crash that the wrapper, running from
