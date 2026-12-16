@@ -22,6 +22,7 @@
 #include "esp_private/usb_phy.h"
 #include "tusb.h"
 #include "device/usbd_pvt.h"
+#include "bridge.h"
 
 static const char *TAG = "asix";
 
@@ -121,6 +122,7 @@ static uint16_t rx_ctl, medium;
 static uint8_t node[6], multicast[8];
 
 static esp_netif_t *netif;
+static bool bridging;
 static QueueHandle_t tx_queue;
 static SemaphoreHandle_t tx_lock;
 static bool tx_busy, tx_zlp, mounted;
@@ -141,6 +143,10 @@ typedef struct {
 
 static void deliver(const uint8_t *data, size_t len)
 {
+    if (bridging) {
+        bridge_from_host(data, len);
+        return;
+    }
     if (!netif || len < 14) {
         return;
     }
@@ -203,6 +209,24 @@ static void tx_kick(uint8_t rhport)
         }
     }
     xSemaphoreGive(tx_lock);
+}
+
+void asix_to_host(const uint8_t *frame, size_t len)
+{
+    if (!mounted || len > FRAME_MAX) {
+        return;
+    }
+    frame_t *f = malloc(sizeof(frame_t) + len);
+    if (!f) {
+        return;
+    }
+    f->len = len;
+    memcpy(f->data, frame, len);
+    if (xQueueSend(tx_queue, &f, 0) != pdTRUE) {
+        free(f);
+        return;
+    }
+    tx_kick(0);
 }
 
 static esp_err_t netif_transmit(void *handle, void *buffer, size_t len)
@@ -470,7 +494,7 @@ static void on_got_ip(void *arg, esp_event_base_t base, int32_t id, void *data)
     pass_dns(((ip_event_got_ip_t *)data)->esp_netif);
 }
 
-esp_err_t asixdev_start(void)
+esp_err_t asixdev_start(bool bridge)
 {
     uint8_t mac[6];
     ESP_ERROR_CHECK(esp_read_mac(mac, ESP_MAC_ETH));
@@ -483,6 +507,12 @@ esp_err_t asixdev_start(void)
     tx_lock = xSemaphoreCreateMutex();
     if (!tx_queue || !tx_lock) {
         return ESP_ERR_NO_MEM;
+    }
+    bridging = bridge;
+    if (bridging) {
+        /* No link of the backpack's own: the host is on the Wi-Fi network directly. */
+        bridge_start();
+        goto usb;
     }
 
     static const esp_netif_ip_info_t ip = {
@@ -517,6 +547,7 @@ esp_err_t asixdev_start(void)
     }
 #endif
 
+usb:;
     const usb_phy_config_t phy_conf = {
         .controller = USB_PHY_CTRL_OTG,
         .target = USB_PHY_TARGET_INT,

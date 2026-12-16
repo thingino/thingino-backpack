@@ -303,10 +303,11 @@ fn run() -> Result<(), String> {
     #[cfg(feature = "asixnet")]
     {
         unsafe extern "C" {
-            fn asixdev_start() -> sys::esp_err_t;
+            fn asixdev_start(bridge: bool) -> sys::esp_err_t;
         }
         // SAFETY: called once, after the network stack is up.
-        match unsafe { asixdev_start() } {
+        match unsafe { asixdev_start(cfg!(feature = "asixbridge")) } {
+            0 if cfg!(feature = "asixbridge") => info!("asix: the camera's USB port is an AX88772 adapter, bridged onto Wi-Fi"),
             0 => info!("asix: the camera's USB port is an AX88772 adapter on 192.168.7.0/24"),
             err => error!("asix: no adapter: error {err}"),
         }
