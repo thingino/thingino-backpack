@@ -7,7 +7,7 @@ if(target IN_LIST otg_targets)
     list(APPEND srcs asixdev.c)
     list(APPEND reqs tinyusb usb)
 endif()
-idf_component_register(SRCS ${srcs} PRIV_INCLUDE_DIRS tusb PRIV_REQUIRES ${reqs} esp_netif esp_hw_support log)
+idf_component_register(SRCS ${srcs} PRIV_INCLUDE_DIRS tusb PRIV_REQUIRES ${reqs} esp_netif esp_event esp_hw_support log)
 if(srcs)
     # TinyUSB builds against the application's tusb_config.h.
     idf_build_get_property(build_components BUILD_COMPONENTS)

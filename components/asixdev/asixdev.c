@@ -13,7 +13,9 @@
 #include <string.h>
 #include "esp_log.h"
 #include "esp_mac.h"
+#include "esp_event.h"
 #include "esp_netif.h"
+#include "dhcpserver/dhcpserver.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
@@ -446,6 +448,28 @@ static esp_err_t post_attach(esp_netif_t *esp_netif, void *args)
     return esp_netif_set_driver_config(esp_netif, &cfg);
 }
 
+/* The host's DNS server is the one the backpack got from the network it joined, once it
+ * has one: set after the DHCP server runs, as starting it puts its own address there. */
+static void pass_dns(esp_netif_t *uplink)
+{
+    esp_netif_dns_info_t dns = {0};
+    if (!netif || !uplink || uplink == netif ||
+        esp_netif_get_dns_info(uplink, ESP_NETIF_DNS_MAIN, &dns) != ESP_OK || !dns.ip.u_addr.ip4.addr) {
+        return;
+    }
+    dhcps_offer_t offer = OFFER_DNS;
+    esp_netif_dhcps_stop(netif);
+    esp_netif_dhcps_option(netif, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER, &offer, sizeof(offer));
+    esp_netif_set_dns_info(netif, ESP_NETIF_DNS_MAIN, &dns);
+    esp_netif_dhcps_start(netif);
+    ESP_LOGI(TAG, "DNS for the link: " IPSTR, IP2STR(&dns.ip.u_addr.ip4));
+}
+
+static void on_got_ip(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    pass_dns(((ip_event_got_ip_t *)data)->esp_netif);
+}
+
 esp_err_t asixdev_start(void)
 {
     uint8_t mac[6];
@@ -482,6 +506,16 @@ esp_err_t asixdev_start(void)
     ESP_ERROR_CHECK(esp_netif_set_mac(netif, mac));
     esp_netif_action_start(netif, NULL, 0, NULL);
     esp_netif_action_connected(netif, NULL, 0, NULL);
+    pass_dns(esp_netif_get_default_netif());
+    esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_got_ip, NULL);
+#if CONFIG_LWIP_IPV4_NAPT
+    /* Traffic from the link leaves through the uplink under the backpack's address. */
+    if (esp_netif_napt_enable(netif) != ESP_OK) {
+        ESP_LOGW(TAG, "NAPT did not start: the link reaches the backpack only");
+    } else {
+        ESP_LOGI(TAG, "NAPT on: the link reaches the network through the backpack");
+    }
+#endif
 
     const usb_phy_config_t phy_conf = {
         .controller = USB_PHY_CTRL_OTG,

@@ -22,8 +22,8 @@ psram) overlay=sdkconfig.psram ;;
 s2) chip=esp32s2 target=xtensa-esp32s2-espidf overlay=sdkconfig.esp32s2 ;;
 p4) chip=esp32p4 target=riscv32imafc-esp-espidf overlay=sdkconfig.esp32p4 ;;
 c6) chip=esp32c6 target=riscv32imac-esp-espidf overlay=sdkconfig.esp32c6 features=--no-default-features ;;
-asix) overlay=sdkconfig.defaults features="--no-default-features --features asixnet" ;;
-s2asix) chip=esp32s2 target=xtensa-esp32s2-espidf overlay=sdkconfig.esp32s2 features="--no-default-features --features asixnet" ;;
+asix) overlay=sdkconfig.asix features="--no-default-features --features asixnet" ;;
+s2asix) chip=esp32s2 target=xtensa-esp32s2-espidf overlay="sdkconfig.esp32s2;sdkconfig.asix" features="--no-default-features --features asixnet" ;;
 *) echo "usage: $0 [psram|s2|p4|c6]" >&2; exit 2 ;;
 esac
 if [ -n "$1" ]; then
