@@ -23,6 +23,7 @@
 #include "soc/soc.h"
 #include "tusb.h"
 #include "device/usbd_pvt.h"
+#include "device/dcd.h"
 #include "bridge.h"
 
 static const char *TAG = "asix";
@@ -127,6 +128,9 @@ static bool bridging;
 static QueueHandle_t tx_queue;
 static SemaphoreHandle_t tx_lock;
 static bool tx_busy, tx_zlp, mounted;
+/* For the stats line: frames from the host, frames queued for it, sent, dropped for a full
+ * queue, and OUT transfers. */
+static volatile uint32_t st_from_host, st_to_host_q, st_sent, st_qfull, st_out_xfers, st_bad_hdr, st_out_rearm, st_out_arm_fail;
 /* When the send in flight started, for the stall watchdog; 0 when none is. */
 static TickType_t tx_since;
 
@@ -171,6 +175,7 @@ static void parse_rx(void)
         uint32_t header = h[0] | h[1] << 8 | (uint32_t)h[2] << 16 | (uint32_t)h[3] << 24;
         uint16_t len = header & 0x7ff;
         if (((~header >> 16) & 0x7ff) != len) {
+            st_bad_hdr++;
             ESP_LOGW(TAG, "bad frame header %08lx, dropping %u bytes", (unsigned long)header, (unsigned)(rx_len - at));
             rx_len = 0;
             return;
@@ -180,6 +185,7 @@ static void parse_rx(void)
         }
         /* A zero-length frame is Linux's padding after a transfer that would end on a packet. */
         if (len) {
+            st_from_host++;
             deliver(h + 4, len);
         }
         at += 4 + len;
@@ -207,6 +213,7 @@ static void tx_kick(uint8_t rhport)
         }
         tx_zlp = total % FS_PACKET == 0;
         if (usbd_edpt_claim(rhport, EP_IN)) {
+            st_sent++;
             tx_busy = true;
             /* Never 0, which means "none in flight"; never ahead of the tick count either. */
             TickType_t now = xTaskGetTickCount();
@@ -234,9 +241,11 @@ void asix_to_host(const uint8_t *frame, size_t len)
     f->len = len;
     memcpy(f->data, frame, len);
     if (xQueueSend(tx_queue, &f, 0) != pdTRUE) {
+        st_qfull++;
         free(f);
         return;
     }
+    st_to_host_q++;
     usbd_defer_func(kick_deferred, NULL, false);
 }
 
@@ -313,6 +322,7 @@ static bool drv_control(uint8_t rhport, uint8_t stage, tusb_control_request_t co
 static bool drv_xfer(uint8_t rhport, uint8_t ep, xfer_result_t result, uint32_t n)
 {
     if (ep == EP_OUT) {
+        st_out_xfers++;
         if (result == XFER_RESULT_SUCCESS && rx_len + n <= sizeof(rx_stream)) {
             memcpy(rx_stream + rx_len, out_buf, n);
             rx_len += n;
@@ -320,10 +330,14 @@ static bool drv_xfer(uint8_t rhport, uint8_t ep, xfer_result_t result, uint32_t 
         } else if (result == XFER_RESULT_SUCCESS) {
             rx_len = 0;
         }
-        usbd_edpt_xfer(rhport, EP_OUT, out_buf, sizeof(out_buf), false);
+        if (!usbd_edpt_xfer(rhport, EP_OUT, out_buf, sizeof(out_buf), false)) {
+            st_out_arm_fail++;
+        }
     } else if (ep == EP_IN) {
         if (tx_zlp) {
             tx_zlp = false;
+            TickType_t now = xTaskGetTickCount();
+            tx_since = now ? now : 1;
             usbd_edpt_xfer(rhport, EP_IN, NULL, 0, false);
             return true;
         }
@@ -484,6 +498,9 @@ static void stall_recover(void)
 #define DIEPEMPMSK_REG (OTG_BASE + 0x834)
 #define DIEPCTL2_REG (OTG_BASE + 0x940)
 #define DIEPINT2_REG (OTG_BASE + 0x948)
+#define DOEPCTL3_REG (OTG_BASE + 0xb60)
+#define DOEPINT3_REG (OTG_BASE + 0xb68)
+#define DOEPTSIZ3_REG (OTG_BASE + 0xb70)
 #define DIEPCTL_EPENA BIT(31)
 #define DIEPINT_INTKNTXFEMP BIT(4)
 #define DIEPEMPMSK_EP2 BIT(2)
@@ -495,13 +512,27 @@ static void stall_recover(void)
  * it. Unmasking that interrupt lets the transfer go on. A transfer the host keeps asking for
  * that still does not move for 10 s is recovered by reconnecting.
  */
-static uint32_t nudges;
+static uint32_t nudges, lost;
 
 static void check_stall(TickType_t waited)
 {
     uint32_t ctl = REG_READ(DIEPCTL2_REG);
     uint32_t intr = REG_READ(DIEPINT2_REG);
-    if (waited < pdMS_TO_TICKS(100) || !(ctl & DIEPCTL_EPENA) || !(intr & DIEPINT_INTKNTXFEMP)) {
+    if (waited < pdMS_TO_TICKS(200)) {
+        return;
+    }
+    /* The other face of the race: the hardware finished the transfer (the endpoint is no
+     * longer enabled) but its completion never reached the stack, which still holds the
+     * endpoint. Deliver the event the interrupt handler should have. */
+    if (!(ctl & DIEPCTL_EPENA)) {
+        if (++lost <= 5 || lost % 100 == 0) {
+            ESP_LOGW(TAG, "send to the host finished without its completion: delivered it (%lu so far)", (unsigned long)lost);
+        }
+        dcd_event_xfer_complete(0, EP_IN, 0, XFER_RESULT_SUCCESS, false);
+        tx_since = 0;
+        return;
+    }
+    if (!(intr & DIEPINT_INTKNTXFEMP)) {
         return;
     }
     static portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
@@ -527,8 +558,34 @@ static void usb_task(void *arg)
         ESP_LOGE(TAG, "TinyUSB did not start");
         vTaskDelete(NULL);
     }
+    TickType_t stats_at = xTaskGetTickCount();
     for (;;) {
         tud_task_ext(100, false);
+        /* The receive from the host must always be armed: a re-arm that failed would leave the
+         * host's frames unread for good. */
+        if (mounted && !usbd_edpt_busy(0, EP_OUT)) {
+            if (usbd_edpt_xfer(0, EP_OUT, out_buf, sizeof(out_buf), false)) {
+                st_out_rearm++;
+            }
+        }
+        if (xTaskGetTickCount() - stats_at >= pdMS_TO_TICKS(10000)) {
+            stats_at = xTaskGetTickCount();
+            ESP_LOGI(TAG, "stats: from host %lu (out xfers %lu, bad %lu, arm fail %lu, rearm %lu, out busy %d) -> wifi ok %lu fail %lu | wifi -> host %lu queued %lu sent %lu qfull %lu | busy %d since %lu q %u mounted %d"
+                     , (unsigned long)st_from_host, (unsigned long)st_out_xfers, (unsigned long)st_bad_hdr,
+                     (unsigned long)st_out_arm_fail, (unsigned long)st_out_rearm, usbd_edpt_busy(0, EP_OUT),
+                     (unsigned long)br_up_ok, (unsigned long)br_up_fail, (unsigned long)br_down,
+                     (unsigned long)st_to_host_q, (unsigned long)st_sent, (unsigned long)st_qfull, tx_busy,
+                     (unsigned long)(tx_since ? xTaskGetTickCount() - tx_since : 0), (unsigned)uxQueueMessagesWaiting(tx_queue), mounted
+            );
+#if CONFIG_IDF_TARGET_ESP32S2 || CONFIG_IDF_TARGET_ESP32S3
+            ESP_LOGI(TAG, "regs: doep3 ctl %08lx int %08lx tsiz %08lx | diep2 ctl %08lx int %08lx empmsk %08lx",
+                     (unsigned long)REG_READ(DOEPCTL3_REG), (unsigned long)REG_READ(DOEPINT3_REG), (unsigned long)REG_READ(DOEPTSIZ3_REG),
+                     (unsigned long)REG_READ(DIEPCTL2_REG), (unsigned long)REG_READ(DIEPINT2_REG), (unsigned long)REG_READ(DIEPEMPMSK_REG));
+            ESP_LOGI(TAG, "regs: gintsts %08lx gintmsk %08lx dctl %08lx doepmsk %08lx daintmsk %08lx grxfsiz %08lx",
+                     (unsigned long)REG_READ(OTG_BASE + 0x014), (unsigned long)REG_READ(OTG_BASE + 0x018), (unsigned long)REG_READ(OTG_BASE + 0x804),
+                     (unsigned long)REG_READ(OTG_BASE + 0x814), (unsigned long)REG_READ(OTG_BASE + 0x81c), (unsigned long)REG_READ(OTG_BASE + 0x024));
+#endif
+        }
 #if CONFIG_IDF_TARGET_ESP32S2 || CONFIG_IDF_TARGET_ESP32S3
         TickType_t since = tx_since, now = xTaskGetTickCount();
         if (since && now > since) {
@@ -643,7 +700,9 @@ usb:;
     if (err != ESP_OK) {
         return err;
     }
-    if (xTaskCreatePinnedToCore(usb_task, "usbd", 4096, NULL, 5, NULL, portNUM_PROCESSORS - 1) != pdPASS) {
+    /* Above lwIP's task (18), below Wi-Fi's (23): on the S2's one core a busy network
+     * otherwise starves it, and the host's control requests time out. */
+    if (xTaskCreatePinnedToCore(usb_task, "usbd", 4096, NULL, 20, NULL, portNUM_PROCESSORS - 1) != pdPASS) {
         return ESP_ERR_NO_MEM;
     }
     ESP_LOGI(TAG, "AX88772 on USB; this end 192.168.7.1, the host's MAC %02x:%02x:%02x:%02x:%02x:%02x",
