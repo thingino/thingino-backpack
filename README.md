@@ -295,7 +295,8 @@ and restarts into the setup portal. Erasing the NVS partition (`esptool.py erase
   ([Boot log](#boot-log)).
 - **Flash chip**: the flashrom command, VCC and HOLD, and the clip's wiring.
 - **Wiring**: the board with the pins in use marked, for the DevKitC-1 and its CH343
-  copies, the S3 Super Mini, the XIAO ESP32S3 and the S2 Mini, and a table of them for any
+  copies, the S3 Super Mini, the XIAO ESP32S3, the S2 Mini, the XIAO ESP32C6 and the
+  ESP32-C5-Zero, and a table of them for any
   board. The unit guesses its board from the chip (an S3 with flash in its package is a
   Super Mini); a board picked here is kept on the unit, for every browser, and
   `curl -X POST 'http://<host>.local/api/board?board=xiao'` does the same.

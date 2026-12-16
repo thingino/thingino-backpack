@@ -522,6 +522,16 @@ const BOARDS = {
     silk: { 0: 'D0', 1: 'D1', 2: 'D2', 21: 'D3', 22: 'D4', 23: 'D5', 16: 'D6', 17: 'D7', 19: 'D8', 20: 'D9', 18: 'D10' },
     note: 'The C6 has no USB host, so the camera\'s USB is not used. The USB-C port powers the board and carries the backpack\'s own log. D6 is left free: the chip prints its boot messages on it at every reset.',
   },
+  c5_zero: {
+    name: 'Waveshare ESP32-C5-Zero', chip: 'esp32c5', usbAt: 'top',
+    usb: [{ x: .5, label: 'USB-C' }],
+    cols: [
+      { side: 'L', pins: ['5V', 'GND', '3V3', 0, 1, 2, 3, 4, 5] },
+      { side: 'R', pins: [11, 12, 13, 14, 10, 9, 8, 7, 6] },
+    ],
+    silk: {},
+    note: 'The C5 has no USB host, so the camera\'s USB is not used. The USB-C port powers the board and carries the backpack\'s own log; GPIO11 and 12 (UART0) and GPIO13 and 14 (USB) are left alone. GPIO23, 24, 25 and 28 are pads underneath; the RGB LED is on GPIO27 and the antenna switch on GPIO26, left at the onboard antenna.',
+  },
   s2mini: {
     name: 'LOLIN S2 Mini', chip: 'esp32s2', usbAt: 'bottom',
     usb: [{ x: .5, label: 'USB-C', native: true }],
@@ -548,7 +558,7 @@ function boardSvg(b, rm) {
   const inner = b.module ? 230 : 110;
   const bw = padX * 2 + (nL + nR - 1) * colGap + inner;
   const bh = rowsTop + rows * pitch + 60;
-  const label = small ? 170 : 330, W = label * 2 + bw, bx = label, by = 20;
+  const label = small ? 200 : 330, W = label * 2 + bw, bx = label, by = 20;
   const colX = [];
   let x = bx + padX;
   b.cols.forEach((c, i) => {
