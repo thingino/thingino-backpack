@@ -20,6 +20,7 @@
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "esp_private/usb_phy.h"
+#include "soc/soc.h"
 #include "tusb.h"
 #include "device/usbd_pvt.h"
 #include "bridge.h"
@@ -126,6 +127,8 @@ static bool bridging;
 static QueueHandle_t tx_queue;
 static SemaphoreHandle_t tx_lock;
 static bool tx_busy, tx_zlp, mounted;
+/* When the send in flight started, for the stall watchdog; 0 when none is. */
+static TickType_t tx_since;
 
 CFG_TUSB_MEM_SECTION CFG_TUSB_MEM_ALIGN static uint8_t ctl_buf[16];
 CFG_TUSB_MEM_SECTION CFG_TUSB_MEM_ALIGN static uint8_t int_buf[8];
@@ -205,10 +208,18 @@ static void tx_kick(uint8_t rhport)
         tx_zlp = total % FS_PACKET == 0;
         if (usbd_edpt_claim(rhport, EP_IN)) {
             tx_busy = true;
+            /* Never 0, which means "none in flight"; never ahead of the tick count either. */
+            TickType_t now = xTaskGetTickCount();
+            tx_since = now ? now : 1;
             usbd_edpt_xfer(rhport, EP_IN, in_buf, total, false);
         }
     }
     xSemaphoreGive(tx_lock);
+}
+
+static void kick_deferred(void *arg)
+{
+    tx_kick(0);
 }
 
 void asix_to_host(const uint8_t *frame, size_t len)
@@ -226,7 +237,7 @@ void asix_to_host(const uint8_t *frame, size_t len)
         free(f);
         return;
     }
-    tx_kick(0);
+    usbd_defer_func(kick_deferred, NULL, false);
 }
 
 static esp_err_t netif_transmit(void *handle, void *buffer, size_t len)
@@ -244,7 +255,7 @@ static esp_err_t netif_transmit(void *handle, void *buffer, size_t len)
         free(f);
         return ESP_OK;
     }
-    tx_kick(0);
+    usbd_defer_func(kick_deferred, NULL, false);
     return ESP_OK;
 }
 
@@ -318,6 +329,7 @@ static bool drv_xfer(uint8_t rhport, uint8_t ep, xfer_result_t result, uint32_t 
         }
         xSemaphoreTake(tx_lock, portMAX_DELAY);
         tx_busy = false;
+        tx_since = 0;
         usbd_edpt_release(rhport, EP_IN);
         xSemaphoreGive(tx_lock);
         tx_kick(rhport);
@@ -442,6 +454,72 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage, tusb_control_requ
 
 /* ---- the backpack's end of the link ---- */
 
+/*
+ * TinyUSB's DWC2 driver races its interrupt on the ESP32-S2/S3 when the two run on different
+ * cores: a bulk IN transfer loses its "TX FIFO empty" interrupt and never completes (analysed
+ * in TinyWifiDongle's wiki, fixed upstream after 0.21). So the USB task is pinned to one core,
+ * where it installs the interrupt, and every TinyUSB call comes from it. What still stalls is
+ * recovered by reconnecting: the host sees the adapter unplugged and plugged back in.
+ */
+static uint32_t stalls;
+
+static void stall_recover(void)
+{
+    frame_t *f;
+    while (xQueueReceive(tx_queue, &f, 0) == pdTRUE) {
+        free(f);
+    }
+    tx_since = 0;
+    tx_busy = false;
+    stalls++;
+    ESP_LOGW(TAG, "send to the host stalled (%lu so far): reconnecting USB", (unsigned long)stalls);
+    tud_disconnect();
+    vTaskDelay(pdMS_TO_TICKS(800));
+    tud_connect();
+}
+
+/* The bulk IN endpoint, EP_IN's number 2, in the full-speed DWC2's registers (S2 and S3:
+ * USB0 at 0x60080000 in their linker scripts). */
+#define OTG_BASE 0x60080000
+#define DIEPEMPMSK_REG (OTG_BASE + 0x834)
+#define DIEPCTL2_REG (OTG_BASE + 0x940)
+#define DIEPINT2_REG (OTG_BASE + 0x948)
+#define DIEPCTL_EPENA BIT(31)
+#define DIEPINT_INTKNTXFEMP BIT(4)
+#define DIEPEMPMSK_EP2 BIT(2)
+
+/*
+ * A send that has waited a while is either a host not reading (its interface down: no IN
+ * tokens, nothing to do) or the race's signature: the endpoint armed, IN tokens arriving with
+ * the FIFO empty, and the endpoint's "FIFO empty" interrupt masked, so the driver never fills
+ * it. Unmasking that interrupt lets the transfer go on. A transfer the host keeps asking for
+ * that still does not move for 10 s is recovered by reconnecting.
+ */
+static uint32_t nudges;
+
+static void check_stall(TickType_t waited)
+{
+    uint32_t ctl = REG_READ(DIEPCTL2_REG);
+    uint32_t intr = REG_READ(DIEPINT2_REG);
+    if (waited < pdMS_TO_TICKS(100) || !(ctl & DIEPCTL_EPENA) || !(intr & DIEPINT_INTKNTXFEMP)) {
+        return;
+    }
+    static portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
+    bool masked;
+    portENTER_CRITICAL(&mux);
+    masked = !(REG_READ(DIEPEMPMSK_REG) & DIEPEMPMSK_EP2);
+    if (masked) {
+        REG_SET_BIT(DIEPEMPMSK_REG, DIEPEMPMSK_EP2);
+    }
+    portEXIT_CRITICAL(&mux);
+    if (masked && (++nudges <= 5 || nudges % 100 == 0)) {
+        ESP_LOGW(TAG, "send to the host stuck with its FIFO interrupt masked: unmasked (%lu so far)", (unsigned long)nudges);
+    }
+    if (waited > pdMS_TO_TICKS(10000)) {
+        stall_recover();
+    }
+}
+
 static void usb_task(void *arg)
 {
     const tusb_rhport_init_t init = {.role = TUSB_ROLE_DEVICE, .speed = TUSB_SPEED_FULL};
@@ -450,7 +528,13 @@ static void usb_task(void *arg)
         vTaskDelete(NULL);
     }
     for (;;) {
-        tud_task();
+        tud_task_ext(100, false);
+#if CONFIG_IDF_TARGET_ESP32S2 || CONFIG_IDF_TARGET_ESP32S3
+        TickType_t since = tx_since, now = xTaskGetTickCount();
+        if (since && now > since) {
+            check_stall(now - since);
+        }
+#endif
     }
 }
 
@@ -559,7 +643,7 @@ usb:;
     if (err != ESP_OK) {
         return err;
     }
-    if (xTaskCreatePinnedToCore(usb_task, "usbd", 4096, NULL, 5, NULL, tskNO_AFFINITY) != pdPASS) {
+    if (xTaskCreatePinnedToCore(usb_task, "usbd", 4096, NULL, 5, NULL, portNUM_PROCESSORS - 1) != pdPASS) {
         return ESP_ERR_NO_MEM;
     }
     ESP_LOGI(TAG, "AX88772 on USB; this end 192.168.7.1, the host's MAC %02x:%02x:%02x:%02x:%02x:%02x",
