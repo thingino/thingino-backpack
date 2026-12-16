@@ -66,13 +66,15 @@ input[type=file] { color: var(--ink2); font: .85rem var(--sans); max-width: 100%
 input[type=file]::file-selector-button { font: 500 .85rem var(--sans); padding: .4rem .8rem; margin-right: .6rem; border-radius: 6px; border: 1px solid var(--line); background: var(--s2); color: var(--ink-hi); cursor: pointer; }
 select { max-width: 260px; font: .85rem var(--sans); padding: .35rem .55rem; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--ink-hi); }
 .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
-.seg button { border: 0; border-radius: 0; background: var(--bg); color: var(--ink2); padding: .3rem .7rem; }
+.seg button { border: 0; border-radius: 0; background: var(--bg); color: var(--ink2); padding: .3rem .7rem; white-space: nowrap; }
 .seg button + button { border-left: 1px solid var(--line); }
 .seg button.sel { background: var(--accent); color: var(--on-accent); font-weight: 600; }
 .setting[hidden] { display: none; }
 .setting { display: grid; grid-template-columns: 1fr auto; gap: .25rem 1rem; align-items: center; padding: .6rem 0; border-top: 1px solid var(--line); }
 .setting .name { color: var(--ink-hi); font-weight: 600; }
 .setting .help { grid-column: 1 / -1; color: var(--ink2); font-size: .82rem; }
+/* A control too wide to sit beside its name goes on the line below it. */
+.setting .below { grid-column: 1 / -1; justify-self: start; max-width: 100%; }
 .cmd { display: flex; align-items: stretch; background: var(--track); border: 1px solid var(--line); border-radius: 6px; margin: .45rem 0; }
 .cmd code { flex: 1; padding: .45rem .65rem; font-size: .8rem; white-space: nowrap; overflow-x: auto; color: var(--ink-hi); }
 .cmd button { border: 0; border-left: 1px solid var(--line); border-radius: 0 6px 6px 0; background: transparent; color: var(--ink2); padding: 0 .7rem; font-size: .78rem; }
@@ -323,7 +325,7 @@ footer .v { color: var(--ink2); }
   </div>
   <div class="setting">
     <span class="name">Where</span>
-    <span class="seg" id="term-place"><button data-v="tab">Own tab</button><button data-v="bottom">Bottom</button><button data-v="top">Top</button><button data-v="left">Left</button><button data-v="right">Right</button></span>
+    <span class="seg below" id="term-place"><button data-v="tab">Own tab</button><button data-v="bottom">Bottom</button><button data-v="top">Top</button><button data-v="left">Left</button><button data-v="right">Right</button></span>
     <span class="help">Docked, the terminal sits on that edge of every tab, still connected as you move between them. Drag its inner edge to resize it; ▾ folds it to its bar. The Dock button and the arrows on the terminal's bar do the same. On a phone, left and right dock at the bottom. Kept in this browser.</span>
   </div>
   </div>
