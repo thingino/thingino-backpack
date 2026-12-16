@@ -32,7 +32,7 @@ images stream through it, so the default build runs without PSRAM.
 | Chip     | Build                                   | Network  | Camera USB | Status           |
 |----------|-----------------------------------------|----------|------------|------------------|
 | ESP32-S3 | `./image.sh`, or `./image.sh psram`     | Wi-Fi    | full speed | in use           |
-| ESP32-S2 | `./image.sh s2`                         | Wi-Fi    | full speed | S2FNR2, no camera yet |
+| ESP32-S2 | `./image.sh s2`                         | Wi-Fi    | full speed | S2 Mini, in use  |
 | ESP32-P4 | `./image.sh p4`                         | Ethernet | high speed | builds, untested |
 | ESP32-C6 | `./image.sh c6`                         | Wi-Fi    | none       | XIAO ESP32C6     |
 
@@ -44,7 +44,10 @@ images stream through it, so the default build runs without PSRAM.
   it can there: the heap, Wi-Fi's buffers and the daemon's stack. On boards whose only USB
   port is the native one, that port is the camera's. The S2's Wi-Fi draws more than a weak
   supply holds up: at full TX power one unit browned out at boot and reset silently under
-  load, stable from 15 dBm down (Settings > Wi-Fi > TX power), or on a stiffer 5 V.
+  load, stable from 15 dBm down (Settings > Wi-Fi > TX power), or on a stiffer 5 V. A
+  camera on the same supply shows it as a camera that drops off USB part way through a long
+  transfer, while the radio sends the data: on one bench, reads failed at 15 and 20 dBm and
+  went through at 8.
 - **ESP32-P4:** no radio, so the unit is on Ethernet: the chip's EMAC with an IP101 PHY on
   ESP-IDF's P4 default pins, which are those of Espressif's P4 Function EV board
   (`src/eth.rs`). Addresses come by DHCPv4 and SLAAC, there is no setup portal, and the
@@ -115,7 +118,22 @@ images stream through it, so the default build runs without PSRAM.
   driven into an unpowered SoC feeds it; a camera powered from elsewhere counts as on.
 - The power switch should switch the supply's + side. The camera's ground also reaches the
   ESP32 through the USB cable and the UART ground, so a switch on the ground side can be
-  bypassed.
+  bypassed. A P-channel MOSFET does it, with an N-channel one driving its gate from the GPIO,
+  as on the dual-MOSFET (Si4599 and the like) modules:
+
+  | Module pin | To |
+  |---|---|
+  | PS2 (P source) | supply +, and a 10 kΩ resistor to PG2 |
+  | PG2 (P gate)   | ND1, and the 10 kΩ resistor |
+  | PD2 (P drain)  | the camera's + |
+  | NG1 (N gate)   | the power GPIO, and 100 kΩ to ground |
+  | NS1 (N source) | ground, shared by the supply, the camera and the backpack |
+
+  The 10 kΩ pull-up is not optional: without it the P-channel gate floats and the camera
+  stays half on. The 100 kΩ keeps the camera off while the backpack boots and its pin
+  floats, and turns it off if the GPIO wire comes loose; without it the gate holds its
+  charge and the camera can stay on. A GPIO that reads well under 3.3 V when on is wired
+  into a short (the GPIO wire on NS1, or a bridge between NG1 and NS1).
 - The ESP32's own log is on UART0 at 115200 8N1: GPIO43 TX and GPIO44 RX on the S2 and S3
   (D6 and D7 on a XIAO), GPIO37 TX and GPIO38 RX on the P4. On the S3, GPIO44 is the flash's
   HOLD instead, and the log is output only. Boards with a USB-UART bridge bring it out
@@ -253,11 +271,17 @@ and restarts into the setup portal. Erasing the NVS partition (`esptool.py erase
   Super Mini); a board picked here is kept on the unit, for every browser, and
   `curl -X POST 'http://<host>.local/api/board?board=xiao'` does the same.
 - **Settings**: the UARTs, the camera at startup, BOOTSEL and the USB port, the terminal's
-  colors, the Wi-Fi link and TX power, and firmware updates.
+  colors and where it sits, the Wi-Fi link and TX power, firmware updates and a restart of
+  the backpack.
+
+The header shows the unit's Wi-Fi signal, the chip's temperature and its uptime (hover it
+for why it last started). While the dfu-remote daemon works on the camera, a pill beside
+them says what it is doing (bootstrapping, erasing, writing, verifying, reading) and for how
+long, and the camera's power and boot buttons are greyed out until it is done.
 
 The page is built into the firmware and gets everything about the unit from the API:
-`/api/info` has its name, chip, version, ports, addresses and pins, and the chip's
-temperature (`temp_c`), which the page's header shows. That is the die's, from the chip's
+`/api/info` has its name, chip, version, uptime (`uptime_s`), ports, addresses and pins,
+and the chip's temperature (`temp_c`), which the page's header shows. That is the die's, from the chip's
 own sensor, and reads in whole degrees: a guide, not a thermometer.
 `/api/log` has the unit's own recent log, the last 8 KB of it, for a board whose log UART is
 not wired or serves a camera's chip. After a crash, `/api/info` has its reason as `panic`: a
@@ -321,6 +345,12 @@ selection copies it instead. Plain text, on the Settings tab, drops the colors a
 console sends, for this browser. A terminal whose connection drops reconnects by itself; one
 taken over by another client says so and stays closed. Each UART keeps its own scrollback.
 Full-screen programs (vi, top) need a terminal on the TCP port.
+
+The terminal can also be docked to an edge of every tab, bottom, top, left or right, and
+stays connected as you move between tabs. Dock, on the terminal's bar, docks it; the arrows
+there move it to another edge, To tab puts it back on its own tab, and ▾ folds it to its
+bar. Drag its inner edge to resize it. Settings > Terminal > Where does the same, and the
+choice is kept in the browser. On a phone, left and right dock at the bottom.
 
 #### Boot log
 
@@ -388,7 +418,9 @@ the DFU gadget without anyone touching it.
 Answers are JSON: `{"ok":true,"message":...}` or `{"ok":false,"error":...}`. `GET
 /api/camera` reports the power, the boot pin, the USB devices enumerated and their VID:PID,
 how long a USB transfer has gone unanswered, the power cycles done for recovery, BOOTSEL's
-sense and whether the USB port is connected. `POST /api/camera?bootsel=low` or `high` sets
+sense, whether the USB port is connected, and what the dfu-remote daemon is doing to the
+camera (`dfu`: `idle`, `bootstrapping`, `erasing`, `writing`, `verifying` or `reading`) and
+for how many seconds (`dfu_s`). `POST /api/camera?bootsel=low` or `high` sets
 BOOTSEL's sense, saved across restarts.
 
 #### Bootrom at startup
@@ -396,7 +428,7 @@ BOOTSEL's sense, saved across restarts.
 `POST /api/camera?startup=bootrom`, or Enter bootrom under At backpack startup on the
 Settings tab, saved across restarts, puts the camera into its bootrom every time the
 backpack powers up; `startup=normal` turns it off. A restart of the backpack, as after an
-update, leaves the camera alone, since it may be running.
+update, does not put the camera into its bootrom, since it may be running.
 
 A camera on the backpack's own supply reads its boot pin within milliseconds of power-up,
 long before the firmware runs. The backpack's bootloader holds the boot pin, and BOOTSEL as
@@ -590,6 +622,12 @@ curl http://<host>.local/api/ota         # {"version":...,"slot":"ota_1","state"
   firmware it replaced. Until then, further updates are refused.
 - An update takes about 15 s, the restart included. Better not while a camera is being
   flashed: writing the unit's own flash pauses it for moments at a time.
+- During an update's restart the power pin is not driven for about a second, so a camera
+  behind a power switch with a pull-down goes off and back on.
+
+Restart, under Firmware on the Settings tab, or `curl -X POST http://<host>.local/api/restart`,
+restarts the backpack without an update. It latches the power pin first, so the camera keeps
+its power through the restart.
 
 The same section takes a release's `thingino-backpack-<chip>-bootloader.bin`, and the page
 asks before sending it:
