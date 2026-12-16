@@ -95,16 +95,31 @@ table.pins td:first-child { font-family: var(--mono); white-space: nowrap; width
 .term:focus { border-color: var(--accent); }
 .term div { min-height: 1.4em; }
 .term .note { color: var(--ink3); }
-/* The terminal docked at the bottom, on every tab (Settings > Terminal). */
-#dock { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; background: var(--bg); border-top: 1px solid var(--line); box-shadow: 0 -6px 18px rgba(0, 0, 0, .3); }
-#dock > .card { max-width: 1180px; margin: 0 auto; border: 0; border-radius: 0; background: none; }
+/* The terminal docked to an edge, on every tab (Settings > Terminal). */
+#dock { position: fixed; z-index: 20; display: flex; background: var(--bg); border: 0 solid var(--line); }
+#dock[hidden] { display: none; }
+#dock[data-side="bottom"] { left: 0; right: 0; bottom: 0; flex-direction: column; border-top-width: 1px; box-shadow: 0 -6px 18px rgba(0, 0, 0, .3); }
+#dock[data-side="top"] { left: 0; right: 0; top: 0; flex-direction: column-reverse; border-bottom-width: 1px; box-shadow: 0 6px 18px rgba(0, 0, 0, .3); }
+#dock[data-side="left"] { left: 0; top: 0; bottom: 0; width: var(--dock-w, 34rem); flex-direction: row-reverse; border-right-width: 1px; box-shadow: 6px 0 18px rgba(0, 0, 0, .3); }
+#dock[data-side="right"] { right: 0; top: 0; bottom: 0; width: var(--dock-w, 34rem); flex-direction: row; border-left-width: 1px; box-shadow: -6px 0 18px rgba(0, 0, 0, .3); }
+#dock > .card { flex: 1; width: 100%; min-width: 0; max-width: 1180px; margin: 0 auto; border: 0; border-radius: 0; background: none; }
+#dock[data-side="left"] > .card, #dock[data-side="right"] > .card { display: flex; flex-direction: column; max-width: none; }
+#dock[data-side="left"] .card-b, #dock[data-side="right"] .card-b { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+#dock[data-side="left"] #terms, #dock[data-side="right"] #terms { flex: 1; min-height: 0; }
+#dock[data-side="left"] .term, #dock[data-side="right"] .term { height: 100%; }
+#dock[data-side="left"].folded, #dock[data-side="right"].folded { bottom: auto; }
+#dock .card-h { flex-wrap: wrap; }
 #dock .card-h { background: none; padding: .35rem 1rem; }
 #dock .card-b { padding: 0 1rem .6rem; }
 #dock .term { height: var(--dock-h, 14rem); }
 #dock .term-help { display: none; }
 #dock.folded .card-b { display: none; }
-#dock-grip { height: 8px; cursor: ns-resize; touch-action: none; display: flex; justify-content: center; align-items: center; }
+#dock-grip { flex: none; height: 8px; cursor: ns-resize; touch-action: none; display: flex; justify-content: center; align-items: center; }
 #dock-grip::after { content: ""; width: 3rem; height: 3px; border-radius: 2px; background: var(--line); }
+#dock[data-side="left"] #dock-grip, #dock[data-side="right"] #dock-grip { height: auto; width: 8px; cursor: ew-resize; }
+#dock[data-side="left"] #dock-grip::after, #dock[data-side="right"] #dock-grip::after { width: 3px; height: 3rem; }
+#dock-side button { padding-inline: .45rem; }
+@media (max-width: 639px) { #dock-side [data-v="left"], #dock-side [data-v="right"] { display: none; } }
 #dock-grip:hover::after { background: var(--accent); }
 #dock.folded #dock-grip { display: none; }
 .tabs { display: flex; gap: .25rem; border-bottom: 1px solid var(--line); margin-bottom: 1rem; overflow-x: auto; }
@@ -158,7 +173,7 @@ footer .v { color: var(--ink2); }
   <span class="brand">thingino backpack</span>
   <span><span class="unit" id="name">&nbsp;</span> <span class="meta" id="meta"></span></span>
   <span class="pills-top"><span class="pill dfu" id="dfu-pill" role="status" title="dfu-remote is working on the camera: don't power-cycle it until this is gone" hidden><span class="pulse"></span><span id="dfu-what"></span><span id="dfu-time"></span></span>
-  <span class="pill"><span class="dot" id="dot"></span><span id="online">connecting</span><span id="signal" hidden></span><span id="temp" hidden></span></span></span>
+  <span class="pill"><span class="dot" id="dot"></span><span id="online">connecting</span><span id="signal" hidden></span><span id="temp" hidden></span><span id="uptime" hidden></span></span></span>
 </div></header>
 
 <main>
@@ -205,7 +220,7 @@ footer .v { color: var(--ink2); }
 
 <div class="pane" data-pane="terminal">
 <section class="card" id="term-card" >
-  <div class="card-h"><svg viewBox="0 0 24 24"><path d="M4 17l6-5-6-5M12 19h8"/></svg><h2>Terminal</h2><span class="seg" id="term-uarts"></span><span class="end"><span class="badge" id="term-badge">closed</span><button id="term-clear">Clear</button><button class="primary" id="term-open">Connect</button><button id="term-fold" hidden aria-label="Fold the terminal" title="Fold to this bar; it stays connected">▾</button></span></div>
+  <div class="card-h"><svg viewBox="0 0 24 24"><path d="M4 17l6-5-6-5M12 19h8"/></svg><h2>Terminal</h2><span class="seg" id="term-uarts"></span><span class="end"><span class="badge" id="term-badge">closed</span><button id="term-clear">Clear</button><button class="primary" id="term-open">Connect</button><span class="seg" id="dock-side" hidden title="Which edge the dock sits on"><button data-v="bottom" aria-label="Dock at the bottom">↓</button><button data-v="top" aria-label="Dock at the top">↑</button><button data-v="left" aria-label="Dock on the left">←</button><button data-v="right" aria-label="Dock on the right">→</button></span><button id="term-move" title="Dock the terminal to the edge of every tab">Dock</button><button id="term-fold" hidden aria-label="Fold the terminal" title="Fold to this bar; it stays connected">▾</button></span></div>
   <div class="card-b">
   <div id="terms"></div>
   <p class="muted term-help">Each UART is also on its own TCP port, raw. Up to four clients share it, this terminal, socat and an agent alike: all see the output, and any of them can type. Click the terminal to type; Ctrl-C over a selection copies it.</p>
@@ -308,8 +323,8 @@ footer .v { color: var(--ink2); }
   </div>
   <div class="setting">
     <span class="name">Where</span>
-    <span class="seg" id="term-place"><button data-v="tab">Own tab</button><button data-v="dock">Docked</button></span>
-    <span class="help">Docked puts the terminal at the bottom of every tab, still connected as you move between them. Drag its top edge to resize it; ▾ folds it to its bar. Kept in this browser.</span>
+    <span class="seg" id="term-place"><button data-v="tab">Own tab</button><button data-v="bottom">Bottom</button><button data-v="top">Top</button><button data-v="left">Left</button><button data-v="right">Right</button></span>
+    <span class="help">Docked, the terminal sits on that edge of every tab, still connected as you move between them. Drag its inner edge to resize it; ▾ folds it to its bar. The Dock button and the arrows on the terminal's bar do the same. On a phone, left and right dock at the bottom. Kept in this browser.</span>
   </div>
   </div>
 </section>
@@ -345,6 +360,11 @@ footer .v { color: var(--ink2); }
   <div class="row"><input type="file" id="fw-file" accept=".bin"><button class="primary" id="fw-send" disabled>Update</button></div>
   <div class="progress" id="fw-progress"><div></div></div>
   <p class="muted">A release's <code>-app.bin</code> for this chip. The backpack restarts into it, and goes back to the firmware it runs now if the new one is not on the network within five minutes. A release's <code>-bootloader.bin</code> replaces the bootloader instead, without a restart: keep the power on while it does, as a cut then needs a flash over USB.</p>
+  <div class="setting">
+    <span class="name">Restart the backpack</span>
+    <button id="restart">Restart</button>
+    <span class="help">Restarts the backpack itself, as an update does. The camera keeps its power, and the page reconnects in a few seconds.</span>
+  </div>
   </div>
 </section>
 </div></div>
@@ -790,6 +810,18 @@ async function pollTemp() {
   if (i.ok === false || typeof i.temp_c !== 'number') return;
   $('temp').hidden = false;
   $('temp').textContent = '· ' + Math.round(i.temp_c) + ' °C';
+  if (typeof i.uptime_s === 'number') {
+    $('uptime').hidden = false;
+    $('uptime').textContent = '· up ' + span(i.uptime_s);
+    $('uptime').title = 'Since the backpack last started: ' + (i.reset || 'unknown reason');
+  }
+}
+
+// 45 s, 12 m, 3 h 12 m, 2 d 4 h.
+function span(s) {
+  if (s < 60) return s + ' s';
+  const m = Math.floor(s / 60), h = Math.floor(m / 60), d = Math.floor(h / 24);
+  return d ? d + ' d ' + (h % 24) + ' h' : h ? h + ' h ' + (m % 60) + ' m' : m + ' m';
 }
 
 async function pollWifi() {
@@ -902,6 +934,9 @@ $('wifi-change').onclick = async () => {
 };
 $('wifi-reset').onclick = () => {
   if (confirm('Forget the Wi-Fi network and restart into the setup portal?')) act('/api/wifi-reset');
+};
+$('restart').onclick = () => {
+  if (confirm('Restart the backpack? Consoles and any DFU transfer drop; the camera keeps its power.')) act('/api/restart');
 };
 $('fw-file').onchange = () => { $('fw-send').disabled = !$('fw-file').files.length; };
 $('fw-send').onclick = async () => {
@@ -1225,7 +1260,13 @@ $('term-colors').onclick = (e) => {
 /* ---------- the docked terminal ---------- */
 const store = (key, value) => { try { localStorage.setItem(key, value); } catch (e) { /* private mode */ } };
 const stored = (key) => { try { return localStorage.getItem(key); } catch (e) { return null; } };
+// Where the dock sits; '1' is what a page from before the choice of edges stored.
+const SIDES = ['bottom', 'top', 'left', 'right'];
+let SIDE = SIDES.includes(stored('backpack-term-side')) ? stored('backpack-term-side') : 'bottom';
 let DOCK = stored('backpack-term-dock') === '1';
+// A phone has no width to spare for a side dock.
+const sideNow = () => (narrow() && (SIDE === 'left' || SIDE === 'right') ? 'bottom' : SIDE);
+const vertical = () => sideNow() === 'left' || sideNow() === 'right';
 // Moves the terminal's card, connection and scrollback with it, to the dock or back to its
 // tab.
 function placeTerm(dock) {
@@ -1233,12 +1274,29 @@ function placeTerm(dock) {
   const card = $('term-card');
   (dock ? $('dock') : document.querySelector('.pane[data-pane="terminal"]')).append(card);
   $('dock').hidden = !dock;
+  $('dock').dataset.side = sideNow();
   document.querySelector('#tabs [data-tab="terminal"]').hidden = dock;
   $('term-fold').hidden = !dock;
-  seg($('term-place'), dock ? 'dock' : 'tab');
+  $('dock-side').hidden = !dock;
+  $('term-move').textContent = dock ? 'To tab' : 'Dock';
+  $('term-move').title = dock ? 'Back to the Terminal tab' : 'Dock the terminal to the edge of every tab';
+  seg($('term-place'), dock ? SIDE : 'tab');
+  seg($('dock-side'), SIDE);
   if (dock && document.querySelector('.pane.on[data-pane="terminal"]')) showTab('camera');
   padDock();
   if (T) termCols();
+}
+function moveTerm(where) {
+  if (where === 'tab') {
+    store('backpack-term-dock', '0');
+    placeTerm(false);
+    showTab('terminal');
+    return;
+  }
+  SIDE = where;
+  store('backpack-term-side', where);
+  store('backpack-term-dock', '1');
+  placeTerm(true);
 }
 // A phone starts folded: open, the terminal would take most of its screen.
 function dockFold(folded) {
@@ -1249,34 +1307,49 @@ function dockFold(folded) {
   padDock();
   if (!folded && T) termCols();
 }
-// Room under the page, so the dock never covers the end of a tab.
+// Room beside the page on the dock's edge, so it never covers part of a tab.
 function padDock() {
-  document.body.style.paddingBottom = DOCK ? $('dock').offsetHeight + 'px' : '';
+  const side = sideNow(), d = $('dock');
+  d.dataset.side = side;
+  const pad = { bottom: 'paddingBottom', top: 'paddingTop', left: 'paddingLeft', right: 'paddingRight' };
+  for (const [s, p] of Object.entries(pad)) {
+    document.body.style[p] = DOCK && s === side ? (s === 'left' || s === 'right' ? d.offsetWidth : d.offsetHeight) + 'px' : '';
+  }
 }
 (() => {
   const h = Number(stored('backpack-term-dock-h'));
   if (h) $('dock').style.setProperty('--dock-h', h + 'px');
+  const w = Number(stored('backpack-term-dock-w'));
+  if (w) $('dock').style.setProperty('--dock-w', w + 'px');
   const folded = stored('backpack-term-folded');
   dockFold(folded === null ? narrow() : folded === '1');
 })();
 $('term-fold').onclick = () => dockFold(!$('dock').classList.contains('folded'));
 $('term-place').onclick = (e) => {
   const b = e.target.closest('button');
-  if (!b) return;
-  store('backpack-term-dock', b.dataset.v === 'dock' ? '1' : '0');
-  placeTerm(b.dataset.v === 'dock');
+  if (b) moveTerm(b.dataset.v);
 };
+$('dock-side').onclick = (e) => {
+  const b = e.target.closest('button');
+  if (b) moveTerm(b.dataset.v);
+};
+$('term-move').onclick = () => moveTerm(DOCK ? 'tab' : SIDE);
+// Dragging the dock's inner edge: its height on the top or bottom, its width on a side.
 $('dock-grip').onpointerdown = (e) => {
-  const grip = e.currentTarget, from = e.clientY, start = T.el.offsetHeight;
+  const grip = e.currentTarget, side = sideNow(), wide = vertical();
+  const from = wide ? e.clientX : e.clientY, start = wide ? $('dock').offsetWidth : T.el.offsetHeight;
+  const sign = side === 'bottom' || side === 'right' ? -1 : 1;
   grip.setPointerCapture(e.pointerId);
   grip.onpointermove = (m) => {
-    const h = Math.round(Math.min(innerHeight * 0.75, Math.max(96, start + from - m.clientY)));
-    $('dock').style.setProperty('--dock-h', h + 'px');
+    const at = wide ? m.clientX : m.clientY, room = wide ? innerWidth : innerHeight;
+    const size = Math.round(Math.min(room * 0.75, Math.max(wide ? 280 : 96, start + sign * (at - from))));
+    $('dock').style.setProperty(wide ? '--dock-w' : '--dock-h', size + 'px');
     padDock();
   };
   grip.onpointerup = () => {
     grip.onpointermove = grip.onpointerup = null;
-    store('backpack-term-dock-h', String(T.el.offsetHeight));
+    if (wide) store('backpack-term-dock-w', String($('dock').offsetWidth));
+    else store('backpack-term-dock-h', String(T.el.offsetHeight));
     termCols();
   };
 };

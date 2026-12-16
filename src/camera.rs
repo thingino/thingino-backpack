@@ -337,6 +337,9 @@ pub fn start(
     esp!(unsafe { sys::gpio_set_drive_capability(pins.boot, sys::gpio_drive_cap_t_GPIO_DRIVE_CAP_3) })
         .map_err(|err| format!("boot pin: {err}"))?;
     configure(pins.power, sys::gpio_mode_t_GPIO_MODE_OUTPUT, 1).map_err(|err| format!("power pin: {err}"))?;
+    // A restart from the page latched the pin; it is driven again now, so let go.
+    // SAFETY: the pin is configured above.
+    unsafe { sys::gpio_hold_dis(pins.power) };
     info!(
         "camera: power on GPIO{}, boot pin on GPIO{}, BOOTSEL on GPIO{} ({}), USB {}",
         pins.power,
@@ -424,6 +427,16 @@ pub(crate) fn configure(pin: i32, mode: sys::gpio_mode_t, level: u32) -> Result<
 impl Camera {
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Restarts the backpack with the power pin latched where it is, so that a powered camera
+    /// stays powered through the reset instead of going off while the pin floats. Power
+    /// requests in the two seconds before the restart change nothing.
+    pub fn restart(&self) {
+        let _state = self.state();
+        // SAFETY: the pin is an output, configured in `start`.
+        unsafe { sys::gpio_hold_en(self.pins.power) };
+        crate::restart_soon();
     }
 
     /// The power, boot pin and BOOTSEL GPIOs.

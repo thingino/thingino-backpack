@@ -5,8 +5,8 @@
 //! console and the flash programmer, draws the wiring, and drives the camera, all through
 //! the API below.
 //!
-//! * `GET /api/info`: the unit's name, chip, firmware version, ports, addresses and the
-//!   GPIOs in use, as JSON.
+//! * `GET /api/info`: the unit's name, chip, firmware version, uptime, ports, addresses and
+//!   the GPIOs in use, as JSON.
 //! * `POST /api/spi`: serprog commands for the flash programmer, from a browser (see
 //!   [`crate::spi_http`]).
 //! * `GET /api/log`: the unit's own recent log, as text.
@@ -46,6 +46,8 @@
 //!   within 45 s (see [`crate::wifi`]). Same answers.
 //! * `POST /api/wifi-reset`, on the Wi-Fi builds: forgets the network, the hostname and the
 //!   TX power, and restarts into the setup portal. Same answers.
+//! * `POST /api/restart`: restarts the backpack, the camera's power left as it is. Same
+//!   answers.
 //! * `GET /api/ota`: the running firmware's version, its OTA slot and whether it is confirmed.
 //! * `POST /api/ota`, a release's app image as the body: writes it to the slot not running
 //!   and restarts into it (see [`crate::ota`]). Same answers. `GET` also has the
@@ -302,6 +304,13 @@ pub fn start(hostname: &str, camera: Arc<Camera>, wifi: Option<Wifi>, nvs: EspDe
             json(req, &answer(result))
         })
         .map_err(|err| format!("status page: {err}"))?;
+    let restarting = Arc::clone(&camera);
+    server
+        .fn_handler("/api/restart", Method::Post, move |req: Request<&mut EspHttpConnection<'_>>| {
+            restarting.restart();
+            json(req, &answer(Ok("Restarting; the camera keeps its power".to_owned())))
+        })
+        .map_err(|err| format!("status page: {err}"))?;
     let watched = Arc::clone(&camera);
     server
         .fn_handler("/api/camera", Method::Get, move |req: Request<&mut EspHttpConnection<'_>>| {
@@ -482,7 +491,7 @@ fn info_json(hostname: &str, camera: (i32, i32, i32), wifi: bool) -> String {
         },
     );
     format!(
-        r#"{{"name":"{}","chip":"{}","board":"{}","version":"{}","reset":"{}","panic":{},"temp_c":{},"wifi":{wifi},"ports":{{"dfu":{dfu},"console":{},"rfc2217":{},"serprog":{}}},"endpoints":[{endpoints}],"pins":{{"power":{},"boot":{},"bootsel":{},"tx":{tx},"rx":{rx},{USB_PINS},"clip":{clip}}}}}"#,
+        r#"{{"name":"{}","chip":"{}","board":"{}","version":"{}","reset":"{}","panic":{},"temp_c":{},"uptime_s":{},"wifi":{wifi},"ports":{{"dfu":{dfu},"console":{},"rfc2217":{},"serprog":{}}},"endpoints":[{endpoints}],"pins":{{"power":{},"boot":{},"bootsel":{},"tx":{tx},"rx":{rx},{USB_PINS},"clip":{clip}}}}}"#,
         json_escape(hostname),
         json_escape(&chip()),
         json_escape(&board()),
@@ -490,6 +499,8 @@ fn info_json(hostname: &str, camera: (i32, i32, i32), wifi: bool) -> String {
         reset_reason(),
         crate::crash::last().map_or_else(|| "null".to_owned(), |text| format!(r#""{}""#, json_escape(&text))),
         temperature().map_or_else(|| "null".to_owned(), |c| format!("{c:.1}")),
+        // SAFETY: a plain read of the time since the chip started.
+        unsafe { sys::esp_timer_get_time() } / 1_000_000,
         console::PORT,
         console::RFC2217_PORT,
         serprog::PORT,
