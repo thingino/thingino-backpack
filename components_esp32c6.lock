@@ -15,6 +15,6 @@ dependencies:
     version: 5.5.5
 direct_dependencies:
 - espressif/mdns
-manifest_hash: 2da8a4b6f744a6f7def78452bcb4c8fbc65e7a5b4ff03ab2ecce68f27561b3b9
+manifest_hash: 2b935a602cc9cdc2c663dc0100cb99a21eaa1a8cb6ba6de602d661cbb0559fa2
 target: esp32c6
 version: 2.0.0

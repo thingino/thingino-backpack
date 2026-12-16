@@ -1,8 +1,9 @@
-# The AX88772 emulation needs a USB OTG device port, which the C6 does not have.
+# The AX88772 emulation runs on the S2's and S3's full-speed OTG port: the C5 and C6 have
+# none, and the P4 is not done.
 idf_build_get_property(target IDF_TARGET)
 set(srcs)
 set(reqs)
-set(otg_targets esp32s2 esp32s3 esp32p4)
+set(otg_targets esp32s2 esp32s3)
 if(target IN_LIST otg_targets)
     list(APPEND srcs asixdev.c bridge.c)
     list(APPEND reqs tinyusb usb)
