@@ -314,8 +314,19 @@ static uint16_t drv_open(uint8_t rhport, tusb_desc_interface_t const *itf, uint1
     return len;
 }
 
+/* TinyUSB clears an endpoint's halt itself and passes the request on. A frame half received
+ * before it is cut off: drop it, or the next header is read in the middle of a frame. */
 static bool drv_control(uint8_t rhport, uint8_t stage, tusb_control_request_t const *req)
 {
+    if (stage == CONTROL_STAGE_SETUP && req->bmRequestType_bit.type == TUSB_REQ_TYPE_STANDARD &&
+        req->bmRequestType_bit.recipient == TUSB_REQ_RCPT_ENDPOINT && req->bRequest == TUSB_REQ_CLEAR_FEATURE &&
+        req->wValue == TUSB_REQ_FEATURE_EDPT_HALT) {
+        ESP_LOGW(TAG, "host cleared a halt on endpoint %02x", (unsigned)(req->wIndex & 0xff));
+        if ((req->wIndex & 0xff) == EP_OUT) {
+            rx_len = 0;
+        }
+    }
+    /* Not handled here: TinyUSB answers the standard requests itself. */
     return false;
 }
 
@@ -551,6 +562,39 @@ static void check_stall(TickType_t waited)
     }
 }
 
+/*
+ * The receive side of the same race: the hardware ended a transfer from the host (a short
+ * packet, the endpoint disabled) but the completion never reached the stack, which keeps the
+ * endpoint and never arms it again, so the host is refused for good. What the transfer got is
+ * already in out_buf; deliver its completion with that count.
+ */
+static uint32_t lost_out;
+static TickType_t out_idle_since;
+
+static void check_out_lost(void)
+{
+    if (!mounted || !usbd_edpt_busy(0, EP_OUT) || (REG_READ(DOEPCTL3_REG) & DIEPCTL_EPENA)) {
+        out_idle_since = 0;
+        return;
+    }
+    TickType_t now = xTaskGetTickCount();
+    if (!out_idle_since) {
+        out_idle_since = now ? now : 1;
+        return;
+    }
+    if (now - out_idle_since < pdMS_TO_TICKS(200)) {
+        return;
+    }
+    uint32_t left = REG_READ(DOEPTSIZ3_REG) & 0x7ffff;
+    uint32_t got = left < sizeof(out_buf) ? sizeof(out_buf) - left : 0;
+    if (++lost_out <= 5 || lost_out % 100 == 0) {
+        ESP_LOGW(TAG, "receive from the host ended without its completion (%lu bytes): delivered it (%lu so far)",
+                 (unsigned long)got, (unsigned long)lost_out);
+    }
+    out_idle_since = 0;
+    dcd_event_xfer_complete(0, EP_OUT, got, XFER_RESULT_SUCCESS, false);
+}
+
 static void usb_task(void *arg)
 {
     const tusb_rhport_init_t init = {.role = TUSB_ROLE_DEVICE, .speed = TUSB_SPEED_FULL};
@@ -568,6 +612,9 @@ static void usb_task(void *arg)
                 st_out_rearm++;
             }
         }
+#if CONFIG_IDF_TARGET_ESP32S2 || CONFIG_IDF_TARGET_ESP32S3
+        check_out_lost();
+#endif
         if (xTaskGetTickCount() - stats_at >= pdMS_TO_TICKS(10000)) {
             stats_at = xTaskGetTickCount();
             ESP_LOGI(TAG, "stats: from host %lu (out xfers %lu, bad %lu, arm fail %lu, rearm %lu, out busy %d) -> wifi ok %lu fail %lu | wifi -> host %lu queued %lu sent %lu qfull %lu | busy %d since %lu q %u mounted %d"
