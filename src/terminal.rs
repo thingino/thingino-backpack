@@ -15,6 +15,7 @@ use std::io::{Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpStream};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
+use std::time::Instant;
 
 use esp_idf_svc::http::server::ws::EspHttpWsConnection;
 use esp_idf_svc::http::server::EspHttpServer;
@@ -69,13 +70,14 @@ fn open(ws: &EspHttpWsConnection, line: usize) -> Result<(), String> {
         .spawn(move || {
             let mut buf = [0u8; 512];
             let mut skipped = 0_usize;
+            let mut budget = Budget::new();
             let why = loop {
                 match (&*from_camera).read(&mut buf) {
                     Ok(0) => break "console closed",
                     Ok(read) => {
                         // A page that cannot keep up misses output rather than its session:
                         // a send that waits on it times out and ESP-IDF ends the socket.
-                        if !page_has_room(session) {
+                        if !budget.take(read) || !page_has_room(session) {
                             skipped += read;
                             continue;
                         }
@@ -103,6 +105,37 @@ fn open(ws: &EspHttpWsConnection, line: usize) -> Result<(), String> {
     SESSIONS.lock().unwrap_or_else(PoisonError::into_inner).push((session, stream));
     info!("terminal: session {session} opened on UART {}", line + 1);
     Ok(())
+}
+
+/// What a session may send the page: [`BURST`] at once, refilled at [`RATE`] a second.
+/// Every byte on its way to a page sits in TCP and Wi-Fi buffers until the page takes it,
+/// and a camera at megabaud rates would fill the heap with them.
+struct Budget {
+    bytes: usize,
+    at: Instant,
+}
+
+const RATE: usize = 24 * 1024;
+const BURST: usize = 8 * 1024;
+
+impl Budget {
+    fn new() -> Self {
+        Self { bytes: BURST, at: Instant::now() }
+    }
+
+    fn take(&mut self, n: usize) -> bool {
+        let now = Instant::now();
+        let earned = now.duration_since(self.at).as_millis() as usize * RATE / 1000;
+        if earned > 0 {
+            self.bytes = (self.bytes + earned).min(BURST);
+            self.at = now;
+        }
+        if self.bytes < n {
+            return false;
+        }
+        self.bytes -= n;
+        true
+    }
 }
 
 /// Whether the page's socket takes more within a moment: its send buffer has room.
