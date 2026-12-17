@@ -61,13 +61,14 @@ images stream through it, so the default build runs without PSRAM.
   high-speed port. The camera's power, boot pin and UART are on GPIO20 to 23, picked
   without a particular board in mind. ESP-IDF 5.5 builds for P4 silicon 3.1 and later;
   `sdkconfig.esp32p4` says what earlier chips need.
-- **ESP32-C6:** no USB host, so no camera USB and no dfu-remote daemon: the build leaves
-  out the `usb` feature. Everything else works: power, boot pin, the consoles, the boot
-  log, the flash programmer (flashrom, and scriba's backpack mode) and updates. Enter
-  bootrom holds the boot pin through the power cycle for two seconds, since the bootrom
-  cannot be seen. The pins are those of the Seeed XIAO ESP32C6, on the built-in antenna;
-  its USB-C port powers it and carries the unit's own log, which leaves UART0 for a second
-  console. Reflashing it over that port: `esptool --chip esp32c6 write-flash 0x0 full.bin`.
+- **ESP32-C6:** no USB host, so no camera USB and no dfu-remote daemon: the build leaves out
+  the `usb` feature. Everything else works: power, boot pin, the consoles, the boot log, the
+  flash programmer (flashrom, and scriba's backpack mode) and updates. Enter bootrom holds
+  the boot pin through the power cycle for two seconds, since the bootrom cannot be seen.
+  The pins are those of the Seeed XIAO ESP32C6, on the built-in antenna unless the Antenna
+  setting picks its u.FL; its USB-C port powers it and carries the unit's own log, which
+  leaves UART0 for a second console. Reflashing it over that port: `esptool --chip esp32c6
+  write-flash 0x0 full.bin`.
 
   | XIAO pin | GPIO   | Use                        | XIAO pin | GPIO   | Use                      |
   |----------|--------|----------------------------|----------|--------|--------------------------|
@@ -81,9 +82,8 @@ images stream through it, so the default build runs without PSRAM.
   daemon, everything else. Wi-Fi on 2.4 and 5 GHz. The pins are those of the Waveshare
   ESP32-C5-Zero (an ESP32-C5HF4: 4 MB flash, no PSRAM), whose edge brings out GPIO1 to 10:
   the S2's and S3's numbers fit, clear of the C5's strapping pins (GPIO2, 3, 7 and 25 to
-  28), with the clip's HOLD on GPIO10. The board's antenna switch (GPIO26, pulled up) is
-  set by the Antenna setting
-  (onboard by default: GPIO26 low). Its USB-C port powers it and carries the
+  28), with the clip's HOLD on GPIO10. The board's antenna switch (GPIO26) is set by the
+  Antenna setting (onboard by default: GPIO26 low). Its USB-C port powers it and carries the
   unit's own log, which leaves UART0 for a second console. Reflashing it over that port:
   `esptool --chip esp32c5 write-flash 0x0 full.bin`.
 
