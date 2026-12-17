@@ -68,10 +68,24 @@ fn open(ws: &EspHttpWsConnection, line: usize) -> Result<(), String> {
         .stack_size(3 * 1024)
         .spawn(move || {
             let mut buf = [0u8; 512];
+            let mut skipped = 0_usize;
             let why = loop {
                 match (&*from_camera).read(&mut buf) {
                     Ok(0) => break "console closed",
                     Ok(read) => {
+                        // A page that cannot keep up misses output rather than its session:
+                        // a send that waits on it times out and ESP-IDF ends the socket.
+                        if !page_has_room(session) {
+                            skipped += read;
+                            continue;
+                        }
+                        if skipped > 0 {
+                            let note = format!("\r\n\x1b[2m[{skipped} bytes skipped: the page fell behind]\x1b[0m\r\n");
+                            if sender.send(FrameType::Binary(false), note.as_bytes()).is_err() {
+                                break "";
+                            }
+                            skipped = 0;
+                        }
                         if sender.send(FrameType::Binary(false), &buf[..read]).is_err() {
                             break "";
                         }
@@ -89,6 +103,15 @@ fn open(ws: &EspHttpWsConnection, line: usize) -> Result<(), String> {
     SESSIONS.lock().unwrap_or_else(PoisonError::into_inner).push((session, stream));
     info!("terminal: session {session} opened on UART {}", line + 1);
     Ok(())
+}
+
+/// Whether the page's socket takes more within a moment: its send buffer has room.
+fn page_has_room(session: i32) -> bool {
+    let mut fd = sys::pollfd { fd: session, events: sys::POLLOUT as _, revents: 0 };
+    // SAFETY: one pollfd, for the WebSocket's own socket, which the server keeps open
+    // until the session ends.
+    let ready = unsafe { sys::poll(&mut fd, 1, 50) };
+    ready > 0 && fd.revents & sys::POLLOUT as i16 != 0
 }
 
 /// Ends a session's console connection, which ends its reader thread; done by whichever of

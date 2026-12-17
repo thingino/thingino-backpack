@@ -49,9 +49,16 @@ unsafe extern "C" fn capture(fmt: *const c_char, args: sys::va_list) -> c_int {
 fn keep(bytes: &[u8]) {
     // A logger must never wait: a line logged while the page reads the log is not kept.
     if let Ok(mut ring) = RING.try_lock() {
-        ring.extend(bytes);
-        let excess = ring.len().saturating_sub(KEEP);
+        // Its room is taken once, at the first line, and room made before each line: growing
+        // later would ask for a block twice the size, which a fragmented heap may not have.
+        let len = ring.len();
+        if ring.capacity() < KEEP && ring.try_reserve_exact(KEEP - len).is_err() {
+            return;
+        }
+        let bytes = &bytes[..bytes.len().min(KEEP)];
+        let excess = (ring.len() + bytes.len()).saturating_sub(KEEP);
         ring.drain(..excess);
+        ring.extend(bytes);
     }
 }
 
