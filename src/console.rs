@@ -25,7 +25,7 @@ use std::fs::File;
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::os::fd::AsRawFd;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use esp_idf_svc::hal::gpio::{self, InputPin, OutputPin};
 use esp_idf_svc::hal::uart::config::{Config, DataBits, Parity, StopBits};
@@ -107,8 +107,11 @@ const NAMESPACE: &str = "console";
 const NAME_MAX: usize = 24;
 const DEFAULT_NAMES: [&str; 3] = ["Camera SoC", "UART 2", "UART 3"];
 static NVS: OnceLock<EspDefaultNvsPartition> = OnceLock::new();
+/// The settings as last read, as the status page polls them; a change drops it.
+static CACHED: Mutex<Option<Settings>> = Mutex::new(None);
 
 /// The UARTs' settings.
+#[derive(Clone)]
 pub struct Settings {
     pub on: [bool; 3],
     pub names: [String; 3],
@@ -129,6 +132,11 @@ pub fn settings(nvs: &EspDefaultNvsPartition) -> Settings {
 }
 
 fn load() -> Settings {
+    let mut cached = CACHED.lock().unwrap_or_else(PoisonError::into_inner);
+    cached.get_or_insert_with(read).clone()
+}
+
+fn read() -> Settings {
     let mut settings = Settings {
         on: [true, false, false],
         names: DEFAULT_NAMES.map(str::to_owned),
@@ -168,6 +176,7 @@ pub fn set_on(line: usize, on: bool) -> Result<String, String> {
         return Err("UART 1, the camera SoC's, is always on".into());
     }
     store()?.set_u8(&format!("on{line}"), u8::from(on)).map_err(|err| err.to_string())?;
+    *CACHED.lock().unwrap_or_else(PoisonError::into_inner) = None;
     crate::restart_soon();
     Ok(format!("UART {} {}; restarting", line + 1, if on { "on" } else { "off" }))
 }
@@ -179,6 +188,7 @@ pub fn set_name(line: usize, name: &str) -> Result<String, String> {
         return Err(format!("a name is 1 to {NAME_MAX} characters"));
     }
     store()?.set_str(&format!("name{line}"), name).map_err(|err| err.to_string())?;
+    *CACHED.lock().unwrap_or_else(PoisonError::into_inner) = None;
     Ok(format!("UART {} is {name}", line + 1))
 }
 
@@ -189,6 +199,7 @@ pub fn set_baud(line: usize, baud: u32) -> Result<String, String> {
         return Err("baud must be 300 to 5000000".into());
     }
     store()?.set_u32(&format!("baud{line}"), baud).map_err(|err| err.to_string())?;
+    *CACHED.lock().unwrap_or_else(PoisonError::into_inner) = None;
     BAUDS[line].store(baud, Ordering::Relaxed);
     if let Ok(port) = sys::uart_port_t::try_from(UART_PORTS[line].load(Ordering::SeqCst)) {
         // SAFETY: the driver is installed for as long as the port is recorded.

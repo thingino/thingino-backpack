@@ -28,7 +28,7 @@
 //! pin through the power cycle for [`PARK_FOR`], by which time the bootrom has given up on
 //! the flash, and the checks that the power really went off rest on the UART alone.
 
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use core::time::Duration;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -97,6 +97,9 @@ const USB_OFF: &str = "usb_off";
 const BOOTROM_START: &str = "bootrom_start";
 /// Set: the camera's USB port is an ASIX network adapter for the camera, not the USB host.
 const USB_ADAPTER: &str = "usb_adapter";
+
+/// The saved bootrom-at-start setting, kept here as the status page polls it.
+static BOOTROM_SAVED: AtomicBool = AtomicBool::new(false);
 
 /// Whether the camera's USB port is set to be the network adapter, read at start.
 #[cfg(feature = "usb")]
@@ -333,6 +336,7 @@ pub fn start(
         warn!("camera: reading the startup setting: {err}");
         None
     }) == Some(1);
+    BOOTROM_SAVED.store(bootrom_at_start, Ordering::Relaxed);
     if let Err(err) = crate::boot_hold::set(bootrom_at_start, pins.boot, pins.bootsel, bootsel_high) {
         warn!("camera: {err}");
     }
@@ -479,10 +483,7 @@ impl Camera {
         });
         #[cfg(not(feature = "usb"))]
         let usb_ids = Vec::new();
-        let bootrom_at_start = EspNvs::new(self.nvs.clone(), NAMESPACE, true)
-            .ok()
-            .and_then(|store| store.get_u8(BOOTROM_START).ok().flatten())
-            == Some(1);
+        let bootrom_at_start = BOOTROM_SAVED.load(Ordering::Relaxed);
         let early_hold = crate::boot_hold::bootloader_can();
         Status {
             powered,
@@ -509,6 +510,7 @@ impl Camera {
     pub fn set_bootrom_at_start(&self, on: bool) -> Result<String, String> {
         let store = EspNvs::new(self.nvs.clone(), NAMESPACE, true).map_err(|err| format!("opening NVS: {err}"))?;
         store.set_u8(BOOTROM_START, u8::from(on)).map_err(|err| err.to_string())?;
+        BOOTROM_SAVED.store(on, Ordering::Relaxed);
         crate::boot_hold::set(on, self.pins.boot, self.pins.bootsel, self.state().bootsel_high)?;
         Ok(if on { "the camera enters its bootrom at every start of the backpack" } else { "the camera boots normally" }.into())
     }

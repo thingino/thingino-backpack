@@ -572,12 +572,20 @@ static NVS: std::sync::OnceLock<EspDefaultNvsPartition> = std::sync::OnceLock::n
 
 /// The board the Wiring tab draws: the one set on this unit, or else a guess from the chip.
 fn board() -> String {
-    let mut buf = [0_u8; 32];
-    NVS.get()
-        .and_then(|nvs| EspNvs::new(nvs.clone(), NAMESPACE, true).ok())
-        .and_then(|store| store.get_str(BOARD, &mut buf).ok().flatten().map(str::to_owned))
-        .unwrap_or_else(|| guessed_board().to_owned())
+    let mut cached = BOARD_CACHED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    cached
+        .get_or_insert_with(|| {
+            let mut buf = [0_u8; 32];
+            NVS.get()
+                .and_then(|nvs| EspNvs::new(nvs.clone(), NAMESPACE, true).ok())
+                .and_then(|store| store.get_str(BOARD, &mut buf).ok().flatten().map(str::to_owned))
+                .unwrap_or_else(|| guessed_board().to_owned())
+        })
+        .clone()
 }
+
+/// The board as last read, as the status page polls it.
+static BOARD_CACHED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 /// The page's name for one of its board drawings; it falls back to a table for one it
 /// does not know.
@@ -588,6 +596,7 @@ fn set_board(board: &str) -> Result<String, String> {
     let nvs = NVS.get().ok_or("no NVS")?;
     let store = EspNvs::new(nvs.clone(), NAMESPACE, true).map_err(|err| format!("opening NVS: {err}"))?;
     store.set_str(BOARD, board).map_err(|err| err.to_string())?;
+    *BOARD_CACHED.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(board.to_owned());
     Ok(format!("board set to {board}"))
 }
 

@@ -14,7 +14,7 @@ const MAGIC: &[u8; 4] = b"PNC1";
 
 /// The last crash, as text after [`MAGIC`].
 #[unsafe(link_section = ".rtc_noinit")]
-static mut LAST_CRASH: [u8; 256] = [0; 256];
+static mut LAST_CRASH: [u8; 512] = [0; 512];
 /// The last allocation that failed, as text after [`MAGIC`].
 #[unsafe(link_section = ".rtc_noinit")]
 static mut LAST_ALLOC_FAILURE: [u8; 96] = [0; 96];
@@ -33,6 +33,7 @@ struct PanicInfo {
     details: *const c_void,
     state: *const c_void,
     addr: *const c_void,
+    frame: *const c_void,
 }
 
 #[cfg(not(raw_panic))]
@@ -69,11 +70,41 @@ unsafe extern "C" fn __wrap_esp_panic_handler(info: *mut PanicInfo) {
         if !abort.is_null() {
             let _ = write!(line, ": {}", text(abort));
         }
+        #[cfg(target_arch = "xtensa")]
+        backtrace(&mut line, info.frame);
         // SAFETY: the panic handler runs once, on one core, before the restart.
         keep(unsafe { &mut *core::ptr::addr_of_mut!(LAST_CRASH) }, line.as_bytes());
     }
     // SAFETY: ESP-IDF's handler, with what it was given.
     unsafe { __real_esp_panic_handler(info) };
+}
+
+/// The return addresses from the exception frame up, for `addr2line`: the crash's PC alone
+/// is often only abort() or the allocator.
+#[cfg(all(not(raw_panic), target_arch = "xtensa"))]
+fn backtrace(line: &mut Line, frame: *const c_void) {
+    if frame.is_null() {
+        return;
+    }
+    // SAFETY: on Xtensa ESP-IDF's panic frame is the exception's XtExcFrame.
+    let exc = unsafe { &*frame.cast::<sys::XtExcFrame>() };
+    let mut at = sys::esp_backtrace_frame_t {
+        pc: exc.pc as u32,
+        sp: exc.a1 as u32,
+        next_pc: exc.a0 as u32,
+        exc_frame: frame,
+    };
+    let _ = write!(line, "; backtrace {:#x}", at.pc);
+    for _ in 0..24 {
+        // SAFETY: ESP-IDF's walker checks each SP and PC it follows.
+        if at.next_pc == 0 || !unsafe { sys::esp_backtrace_get_next_frame(&mut at) } {
+            break;
+        }
+        // A return address, mapped as esp_cpu_process_stack_pc() does: window bits off, back
+        // to the call.
+        let pc = if at.pc & 0x8000_0000 != 0 { (at.pc & 0x3fff_ffff) | 0x4000_0000 } else { at.pc };
+        let _ = write!(line, " {:#x}", pc.wrapping_sub(3));
+    }
 }
 
 unsafe extern "C" fn alloc_failed(size: usize, caps: u32, function: *const c_char) {
@@ -138,13 +169,13 @@ pub fn kept_alloc_failure() -> Option<String> {
 
 /// A line for a buffer in RTC memory, written without the heap: in a panic it may be gone.
 struct Line {
-    bytes: [u8; 252],
+    bytes: [u8; 508],
     len: usize,
 }
 
 impl Default for Line {
     fn default() -> Self {
-        Self { bytes: [0; 252], len: 0 }
+        Self { bytes: [0; 508], len: 0 }
     }
 }
 
