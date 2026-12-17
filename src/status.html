@@ -348,6 +348,11 @@ footer .v { color: var(--ink2); }
     <span class="row"><select id="tx-power"></select><button id="tx-set">Apply</button></span>
     <span class="help" id="tx-help">The most the radio transmits at.</span>
   </div>
+  <div class="setting" id="antenna-setting" hidden>
+    <span class="name">Antenna</span>
+    <span class="seg" id="antenna"><button data-v="onboard">Onboard</button><button data-v="external">External</button></span>
+    <span class="help">The board's RF switch: its onboard antenna, or one on its u.FL (IPEX) connector. Takes effect at once, and is kept across restarts.</span>
+  </div>
   <div class="setting">
     <span class="name">Change network</span>
     <span class="row"><input id="wifi-new-ssid" placeholder="Network name" autocomplete="off" spellcheck="false"><input id="wifi-new-pass" type="password" placeholder="Password" autocomplete="new-password"><button id="wifi-change">Join</button></span>
@@ -860,6 +865,8 @@ async function loadWifi() {
   sel.innerHTML = '';
   for (let d = 20; d >= 2; d--) sel.add(new Option(d + ' dBm' + (d === 20 ? ', full' : ''), d));
   if (w.tx_dbm !== null) sel.value = String(Math.round(w.tx_dbm));
+  $('antenna-setting').hidden = w.antenna === null || w.antenna === undefined;
+  if (w.antenna) seg($('antenna'), w.antenna);
   pollWifi();
   setInterval(pollWifi, 5000);
   if (w.brownout) $('tx-help').textContent = 'The most the radio transmits at. The last reset was a brownout, so it is capped at 13 dBm until the next clean boot.';
@@ -947,6 +954,13 @@ for (const el of document.querySelectorAll('[data-flash]')) {
   };
 }
 $('tx-set').onclick = () => act('/api/wifi?tx_dbm=' + $('tx-power').value);
+$('antenna').onclick = async (e) => {
+  const b = e.target.closest('button');
+  if (!b || b.classList.contains('sel')) return;
+  const r = await act('/api/wifi?antenna=' + b.dataset.v);
+  if (r.ok) seg($('antenna'), b.dataset.v);
+  setTimeout(pollWifi, 3000);
+};
 $('wifi-change').onclick = async () => {
   const ssid = $('wifi-new-ssid').value, pass = $('wifi-new-pass').value;
   if (!ssid) { toast('Enter the network name', true); return; }

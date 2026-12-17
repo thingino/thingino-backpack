@@ -17,7 +17,7 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 
 use esp_idf_svc::eventloop::EspSystemEventLoop;
-#[cfg(esp32c6)]
+#[cfg(any(esp32c5, esp32c6))]
 use esp_idf_svc::hal::gpio::Pin;
 use esp_idf_svc::hal::peripherals::Peripherals;
 use esp_idf_svc::hal::task::thread::ThreadSpawnConfiguration;
@@ -144,6 +144,8 @@ fn run() -> Result<(), String> {
     let nvs = EspDefaultNvsPartition::take().map_err(|err| err.to_string())?;
     // The XIAO ESP32C6's RF switch: GPIO3 low powers it, GPIO14 low picks the ceramic
     // antenna on the board over the U.FL connector.
+    // The RF switch, on the boards with one: powered (the C6's, by GPIO3 low) and set to the
+    // saved antenna, before the radio starts.
     #[cfg(esp32c6)]
     {
         let (rf_power, rf_select) = (peripherals.pins.gpio3, peripherals.pins.gpio14);
@@ -151,6 +153,13 @@ fn run() -> Result<(), String> {
             camera::configure(pin, sys::gpio_mode_t_GPIO_MODE_OUTPUT, 0).map_err(|err| format!("RF switch: {err}"))?;
         }
     }
+    #[cfg(esp32c5)]
+    {
+        let rf_select = peripherals.pins.gpio26;
+        camera::configure(i32::from(rf_select.pin()), sys::gpio_mode_t_GPIO_MODE_OUTPUT, 0)
+            .map_err(|err| format!("RF switch: {err}"))?;
+    }
+    wifi::apply_antenna(&nvs);
     // UART 1 first of all, ahead of the network: a camera on the backpack's supply is
     // already booting, and its boot log is recorded from here (src/bootlog.rs). The driver
     // keeps what comes in until the console thread starts reading.
@@ -185,7 +194,7 @@ fn run() -> Result<(), String> {
             return portal::run(peripherals.modem, sysloop, nvs.clone()).map(|never| match never {});
         };
         let hostname = saved.hostname.clone();
-        let (forget, store, change) = (nvs.clone(), nvs.clone(), nvs.clone());
+        let (forget, store, change, antenna) = (nvs.clone(), nvs.clone(), nvs.clone(), nvs.clone());
         let settings = status::Wifi {
             change: Box::new(move |ssid, pass| wifi::change(&change, ssid, pass)),
             reset: Box::new(move || {
@@ -197,6 +206,8 @@ fn run() -> Result<(), String> {
             tx_power: wifi::tx_power,
             link: wifi::link,
             browned_out: wifi::browned_out(),
+            antenna: wifi::antenna,
+            set_antenna: Box::new(move |external| wifi::set_antenna(&antenna, external)),
         };
         (wifi::join(peripherals.modem, sysloop, nvs.clone(), saved)?, hostname, Some(settings))
     };

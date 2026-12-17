@@ -53,6 +53,8 @@ const SSID: &str = "ssid";
 const SECRET: &str = "passwd";
 const HOSTNAME: &str = "hostname";
 const TX_POWER: &str = "tx_power";
+/// Set: the external antenna, on boards with an RF switch.
+const ANTENNA_EXTERNAL: &str = "ant_ext";
 /// Set while the saved network is on trial, with the one it replaced kept beside it.
 const TRIAL: &str = "trial";
 const OLD_SSID: &str = "old_ssid";
@@ -234,6 +236,55 @@ pub fn link() -> Option<(i8, String, u8)> {
 
 /// This boot followed a brownout: the PHY came up at 13 dBm, and the cap stays there until
 /// a reset for any other reason.
+/// The board's RF switch, on boards with one: the GPIO that selects the antenna, and its level
+/// for the onboard one. The XIAO ESP32C6's selects with GPIO14 (low: onboard), once GPIO3
+/// powers it; the ESP32-C5-Zero's with GPIO26, low for the onboard antenna (measured: -65 dBm
+/// low, -85 high with nothing on its u.FL).
+#[cfg(esp32c6)]
+pub const ANTENNA_SWITCH: Option<(i32, u32)> = Some((14, 0));
+#[cfg(esp32c5)]
+pub const ANTENNA_SWITCH: Option<(i32, u32)> = Some((26, 0));
+#[cfg(not(any(esp32c5, esp32c6)))]
+pub const ANTENNA_SWITCH: Option<(i32, u32)> = None;
+
+static EXTERNAL: AtomicBool = AtomicBool::new(false);
+
+/// Sets the RF switch to the saved antenna; the GPIO is configured as an output already.
+pub fn apply_antenna(nvs: &EspDefaultNvsPartition) {
+    let external = EspNvs::new(nvs.clone(), NAMESPACE, true)
+        .ok()
+        .and_then(|store| store.get_u8(ANTENNA_EXTERNAL).ok().flatten())
+        == Some(1);
+    select_antenna(external);
+}
+
+fn select_antenna(external: bool) {
+    if let Some((pin, onboard)) = ANTENNA_SWITCH {
+        let level = if external { onboard ^ 1 } else { onboard };
+        // SAFETY: main configured the pin as an output and nothing else drives it.
+        unsafe { sys::gpio_set_level(pin, level) };
+        EXTERNAL.store(external, Ordering::Relaxed);
+    }
+}
+
+/// The antenna in use, on a board with an RF switch.
+pub fn antenna() -> Option<bool> {
+    ANTENNA_SWITCH.map(|_| EXTERNAL.load(Ordering::Relaxed))
+}
+
+/// Switches to the onboard or the external antenna, at once and on every boot after.
+pub fn set_antenna(nvs: &EspDefaultNvsPartition, external: bool) -> Result<String, String> {
+    if ANTENNA_SWITCH.is_none() {
+        return Err("this board has no antenna switch".into());
+    }
+    select_antenna(external);
+    let store = EspNvs::new(nvs.clone(), NAMESPACE, true).map_err(|err| format!("opening NVS: {err}"))?;
+    store.set_u8(ANTENNA_EXTERNAL, u8::from(external)).map_err(|err| err.to_string())?;
+    let which = if external { "external" } else { "onboard" };
+    info!("wifi: {which} antenna, saved");
+    Ok(format!("The {which} antenna"))
+}
+
 pub fn browned_out() -> bool {
     // SAFETY: reads what the startup code recorded.
     let reason = unsafe { sys::esp_reset_reason() };

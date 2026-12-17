@@ -45,6 +45,9 @@
 //!   signal strength, SSID and channel, as JSON.
 //! * `POST /api/wifi?tx_dbm=<dBm>`, on the Wi-Fi builds: caps the TX power, 2 to 20 dBm, now
 //!   and on every boot after. Same answers as the camera's.
+//! * `POST /api/wifi?antenna=onboard` or `external`, on boards with an RF switch (the XIAO
+//!   ESP32C6, the ESP32-C5-Zero): the antenna, now and on every boot after. `GET /api/wifi`
+//!   reports it (`antenna`, null without a switch). Same answers.
 //! * `POST /api/wifi-change`, on the Wi-Fi builds, a form body `ssid=<name>&pass=<passphrase>`:
 //!   restarts to join that network, and goes back to the one in use if it gives no address
 //!   within 45 s (see [`crate::wifi`]). Same answers.
@@ -91,6 +94,10 @@ pub struct Wifi {
     pub browned_out: bool,
     /// The network joined: signal strength in dBm, SSID and channel.
     pub link: fn() -> Option<(i8, String, u8)>,
+    /// The antenna in use (true: external), on a board with an RF switch.
+    pub antenna: fn() -> Option<bool>,
+    /// Switches the antenna, now and on every boot after.
+    pub set_antenna: Box<dyn Fn(bool) -> Result<String, String> + Send + Sync + 'static>,
 }
 
 /// The announcement and the page; dropping it ends both.
@@ -231,6 +238,8 @@ pub fn start(hostname: &str, camera: Arc<Camera>, wifi: Option<Wifi>, nvs: EspDe
         tx_power,
         browned_out,
         link,
+        antenna,
+        set_antenna,
     }) = wifi
     {
         server
@@ -261,11 +270,23 @@ pub fn start(hostname: &str, camera: Arc<Camera>, wifi: Option<Wifi>, nvs: EspDe
                     || r#""rssi":null,"ssid":null,"channel":null"#.to_owned(),
                     |(rssi, ssid, channel)| format!(r#""rssi":{rssi},"ssid":"{}","channel":{channel}"#, json_escape(&ssid)),
                 );
-                json(req, &format!(r#"{{"tx_dbm":{power},"brownout":{browned_out},{link}}}"#))
+                let antenna = antenna().map_or("null", |external| if external { r#""external""# } else { r#""onboard""# });
+                json(req, &format!(r#"{{"tx_dbm":{power},"brownout":{browned_out},{link},"antenna":{antenna}}}"#))
             })
             .map_err(|err| format!("status page: {err}"))?;
         server
             .fn_handler("/api/wifi", Method::Post, move |req: Request<&mut EspHttpConnection<'_>>| {
+                let antenna = req.uri().split_once('?').and_then(|(_, query)| {
+                    query.split('&').find_map(|pair| pair.strip_prefix("antenna=")).map(str::to_owned)
+                });
+                if let Some(antenna) = antenna {
+                    let result = match antenna.as_str() {
+                        "onboard" => set_antenna(false),
+                        "external" => set_antenna(true),
+                        _ => Err("antenna must be onboard or external".into()),
+                    };
+                    return json(req, &answer(result));
+                }
                 let power = req.uri().split_once('?').and_then(|(_, query)| {
                     query.split('&').find_map(|pair| pair.strip_prefix("tx_dbm=")).and_then(quarter_dbm)
                 });
