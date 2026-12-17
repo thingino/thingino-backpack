@@ -61,6 +61,8 @@ jobs:
           - { name: esp32s3, variant: "", family: xtensa }
           - { name: esp32s2, variant: s2, family: xtensa }
           - { name: esp32p4, variant: p4, family: riscv }
+          - { name: esp32c6, variant: c6, family: riscv }
+          - { name: esp32c5, variant: c5, family: riscv }
     env:
       GH_TOKEN: ${{ github.token }}
       SHA: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -235,8 +237,10 @@ jobs:
 
           Units on 0.1.x have the single-slot layout and take the first-install image once.
 
-          `esp32s3` runs on every ESP32-S3 module, PSRAM or not. The `esp32s2` and `esp32p4`
-          images are untested on hardware; see the README.
+          `esp32s3` runs on every ESP32-S3 module, PSRAM or not; `esp32s2` on S2 modules with
+          PSRAM (the S2 Mini). `esp32c6` (the XIAO ESP32C6) and `esp32c5` (the ESP32-C5-Zero)
+          have no USB host, so no DFU or USB network adapter. The `esp32p4` image is untested on
+          hardware; see the README.
           EOF
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag $pre \
             --title "thingino-backpack ${GITHUB_REF_NAME#v}" --notes-file notes.md --generate-notes \

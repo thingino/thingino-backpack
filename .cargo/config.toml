@@ -1,7 +1,7 @@
 [build]
 target = "xtensa-esp32s3-espidf"
 
-# `image.sh s2`, `p4` and `c6` build for the other chips, passing `--target` and MCU.
+# `image.sh s2`, `p4`, `c6` and `c5` build for the other chips, passing `--target` and MCU.
 [target.xtensa-esp32s3-espidf]
 linker = "ldproxy"
 runner = "espflash flash --monitor"

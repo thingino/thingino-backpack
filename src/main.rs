@@ -159,6 +159,7 @@ fn run() -> Result<(), String> {
         camera::configure(i32::from(rf_select.pin()), sys::gpio_mode_t_GPIO_MODE_OUTPUT, 0)
             .map_err(|err| format!("RF switch: {err}"))?;
     }
+    #[cfg(not(esp32p4))]
     wifi::apply_antenna(&nvs);
     // UART 1 first of all, ahead of the network: a camera on the backpack's supply is
     // already booting, and its boot log is recorded from here (src/bootlog.rs). The driver

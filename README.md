@@ -179,7 +179,7 @@ The status page's Wiring tab draws the unit's board with these marked:
 ## Flashing a release
 
 Each [release](https://github.com/thingino/thingino-backpack/releases) has three images per
-chip (`esp32s3`, `esp32s2`, `esp32p4`) and a `SHA256SUMS`:
+chip (`esp32s3`, `esp32s2`, `esp32p4`, `esp32c6`, `esp32c5`) and a `SHA256SUMS`:
 
 - `thingino-backpack-<chip>.bin` is a first install: the bootloader, the partition table
   and the app in one image, written at 0x0. It erases the saved Wi-Fi, so the unit starts
@@ -204,8 +204,7 @@ local build's `bootloader.bin` at 0x0, `partition-table.bin` at 0x8000 and `app.
 0x20000 instead, after the same `erase_region`.
 
 The images are built for 4 MB of flash and boot on 4, 8 and 16 MB modules. CI builds all
-three on every push and publishes them when a `v*` tag is pushed. The C5 and C6 builds are
-not in releases yet: build them locally ([Building](#building)).
+five on every push and publishes them when a `v*` tag is pushed.
 
 ## Building
 
