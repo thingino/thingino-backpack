@@ -102,6 +102,13 @@ const POWER_LAST_OFF: &str = "power_last_off";
 /// Set: the camera's USB port is an ASIX network adapter for the camera, not the USB host.
 const USB_ADAPTER: &str = "usb_adapter";
 
+/// The camera's power as last switched, in RTC memory: a restart of the backpack leaves it
+/// alone, a power-up clears it. Anything but [`KEPT_OFF`] reads as on.
+#[unsafe(link_section = ".rtc_noinit")]
+static POWER_KEPT: AtomicU32 = AtomicU32::new(0);
+const KEPT_ON: u32 = 0x504f_4e31;
+const KEPT_OFF: u32 = 0x504f_4630;
+
 /// The saved [`POWER_START`], kept here as the status page polls it.
 static POWER_START_SAVED: AtomicU8 = AtomicU8::new(0);
 
@@ -201,6 +208,7 @@ impl State {
         }
         // SAFETY: the pin was configured as an output in `start` and nothing else drives it.
         unsafe { sys::gpio_set_level(pins.power, u32::from(on)) };
+        POWER_KEPT.store(if on { KEPT_ON } else { KEPT_OFF }, Ordering::Relaxed);
         if was != on {
             info!("camera: power {}", if on { "on" } else { "off" });
         }
@@ -354,7 +362,13 @@ pub fn start(
     // SAFETY: a plain read of why the chip started.
     let reason = unsafe { sys::esp_reset_reason() };
     let powering_up = matches!(reason, sys::esp_reset_reason_t_ESP_RST_POWERON | sys::esp_reset_reason_t_ESP_RST_BROWNOUT);
-    let power_on = !powering_up || !matches!((power_start, last_off), (1, _) | (2, true));
+    // A restart keeps the camera as it was; only a power-up goes by the setting.
+    let power_on = if powering_up {
+        !matches!((power_start, last_off), (1, _) | (2, true))
+    } else {
+        POWER_KEPT.load(Ordering::Relaxed) != KEPT_OFF
+    };
+    POWER_KEPT.store(if power_on { KEPT_ON } else { KEPT_OFF }, Ordering::Relaxed);
     // A camera kept off has no bootrom to enter; the bootloader's hold for it is let go.
     let bootrom_at_start = bootrom_at_start && power_on;
     if let Err(err) = crate::boot_hold::set(BOOTROM_SAVED.load(Ordering::Relaxed), pins.boot, pins.bootsel, bootsel_high) {
@@ -376,7 +390,7 @@ pub fn start(
     // SAFETY: the pin is configured above.
     unsafe { sys::gpio_hold_dis(pins.power) };
     if !power_on {
-        info!("camera: kept off at the backpack's power-up, as set");
+        info!("camera: kept off, {}", if powering_up { "as set for the backpack's power-up" } else { "as it was before the restart" });
     }
     info!(
         "camera: power on GPIO{}, boot pin on GPIO{}, BOOTSEL on GPIO{} ({}), USB {}",
