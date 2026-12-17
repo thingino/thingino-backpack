@@ -768,6 +768,10 @@ function renderUarts() {
   termShow(T && U.uarts[T.i] && U.uarts[T.i].on ? T.i : 0);
   const off = on.length > 1 || !info.pins.clip;
   $('flash-off').hidden = !off;
+  // With UART 2 or 3 on the programmer never starts, so the unit reports no clip pins either:
+  // the UARTs are why, whatever the build has.
+  $('flash-off').textContent = on.length > 1 ? 'The flash programmer is off: UART 2 and 3 use the clip\'s pins. Set the UARTs back to 1 in Settings to use it.'
+    : 'This build has no flash programmer.';
   $('flash-on').hidden = off;
   $('lent-badge').hidden = off;
   drawBoard();
@@ -954,8 +958,6 @@ async function init() {
   if (info.pins.clip) {
     $('serprog-cmds').innerHTML = cmd('flashrom -p serprog:ip=' + host + ':' + info.ports.serprog + ' -r dump.bin');
     $('clip').innerHTML = clipSvg(info.pins.clip, info.pins.boot);
-  } else {
-    $('flash-off').textContent = 'This build has no flash programmer.';
   }
   const sel = $('board');
   for (const [k, b] of Object.entries(BOARDS)) if (b.chip === info.chip) sel.add(new Option(b.name, k));
