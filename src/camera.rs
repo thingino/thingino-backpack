@@ -28,7 +28,7 @@
 //! pin through the power cycle for [`PARK_FOR`], by which time the bootrom has given up on
 //! the flash, and the checks that the power really went off rest on the UART alone.
 
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use core::time::Duration;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -95,8 +95,15 @@ const BOOTSEL_HIGH: &str = "bootsel_high";
 const USB_OFF: &str = "usb_off";
 /// Set: the backpack enters the bootrom at every start of its own.
 const BOOTROM_START: &str = "bootrom_start";
+/// The camera's power when the backpack powers up: unset or 0 on, 1 off, 2 as it was last.
+const POWER_START: &str = "power_start";
+/// Set: the camera was last switched off, for [`POWER_START`] 2.
+const POWER_LAST_OFF: &str = "power_last_off";
 /// Set: the camera's USB port is an ASIX network adapter for the camera, not the USB host.
 const USB_ADAPTER: &str = "usb_adapter";
+
+/// The saved [`POWER_START`], kept here as the status page polls it.
+static POWER_START_SAVED: AtomicU8 = AtomicU8::new(0);
 
 /// The saved bootrom-at-start setting, kept here as the status page polls it.
 static BOOTROM_SAVED: AtomicBool = AtomicBool::new(false);
@@ -273,6 +280,8 @@ pub struct Status {
     pub usb_fought: bool,
     /// The camera enters its bootrom at every start of the backpack.
     pub bootrom_at_start: bool,
+    /// Its power when the backpack powers up: `on`, `off` or `last`.
+    pub power_start: &'static str,
     /// The bootloader on the unit holds the boot pin from power-up for it.
     pub early_hold: bool,
     /// The camera's USB port is the network adapter, from this boot.
@@ -337,14 +346,21 @@ pub fn start(
         None
     }) == Some(1);
     BOOTROM_SAVED.store(bootrom_at_start, Ordering::Relaxed);
-    if let Err(err) = crate::boot_hold::set(bootrom_at_start, pins.boot, pins.bootsel, bootsel_high) {
-        warn!("camera: {err}");
-    }
+    let (power_start, last_off) = EspNvs::new(nvs.clone(), NAMESPACE, true).map_or((0, false), |store| {
+        (store.get_u8(POWER_START).ok().flatten().unwrap_or(0), store.get_u8(POWER_LAST_OFF).ok().flatten() == Some(1))
+    });
+    POWER_START_SAVED.store(power_start, Ordering::Relaxed);
     // A restart, as after an update, leaves the camera alone: it may be running.
     // SAFETY: a plain read of why the chip started.
     let reason = unsafe { sys::esp_reset_reason() };
-    let bootrom_at_start =
-        bootrom_at_start && matches!(reason, sys::esp_reset_reason_t_ESP_RST_POWERON | sys::esp_reset_reason_t_ESP_RST_BROWNOUT);
+    let powering_up = matches!(reason, sys::esp_reset_reason_t_ESP_RST_POWERON | sys::esp_reset_reason_t_ESP_RST_BROWNOUT);
+    let power_on = !powering_up || !matches!((power_start, last_off), (1, _) | (2, true));
+    // A camera kept off has no bootrom to enter; the bootloader's hold for it is let go.
+    let bootrom_at_start = bootrom_at_start && power_on;
+    if let Err(err) = crate::boot_hold::set(BOOTROM_SAVED.load(Ordering::Relaxed), pins.boot, pins.bootsel, bootsel_high) {
+        warn!("camera: {err}");
+    }
+    let bootrom_at_start = bootrom_at_start && powering_up;
     // Held since the bootloader: it stays held until the bootrom shows up.
     let early = bootrom_at_start && crate::boot_hold::bootloader_can();
     // The level goes in before the pin becomes an output, so the boot pin never pulls the
@@ -355,10 +371,13 @@ pub fn start(
     // SAFETY: the pin is configured above.
     esp!(unsafe { sys::gpio_set_drive_capability(pins.boot, sys::gpio_drive_cap_t_GPIO_DRIVE_CAP_3) })
         .map_err(|err| format!("boot pin: {err}"))?;
-    configure(pins.power, sys::gpio_mode_t_GPIO_MODE_OUTPUT, 1).map_err(|err| format!("power pin: {err}"))?;
+    configure(pins.power, sys::gpio_mode_t_GPIO_MODE_OUTPUT, u32::from(power_on)).map_err(|err| format!("power pin: {err}"))?;
     // A restart from the page latched the pin; it is driven again now, so let go.
     // SAFETY: the pin is configured above.
     unsafe { sys::gpio_hold_dis(pins.power) };
+    if !power_on {
+        info!("camera: kept off at the backpack's power-up, as set");
+    }
     info!(
         "camera: power on GPIO{}, boot pin on GPIO{}, BOOTSEL on GPIO{} ({}), USB {}",
         pins.power,
@@ -372,9 +391,9 @@ pub fn start(
     let camera = Arc::new(Camera {
         pins,
         state: Mutex::new(State {
-            powered: true,
+            powered: power_on,
             boot_held: early,
-            tx_at: Some(Instant::now() + TX_AFTER),
+            tx_at: power_on.then(|| Instant::now() + TX_AFTER),
             boot_watch: None,
             boot_outcome: None,
             lines: (false, false),
@@ -500,6 +519,11 @@ impl Camera {
             usb_on,
             usb_fought,
             bootrom_at_start,
+            power_start: match POWER_START_SAVED.load(Ordering::Relaxed) {
+                1 => "off",
+                2 => "last",
+                _ => "on",
+            },
             early_hold,
             adapter: crate::adapter(),
         }
@@ -513,6 +537,42 @@ impl Camera {
         BOOTROM_SAVED.store(on, Ordering::Relaxed);
         crate::boot_hold::set(on, self.pins.boot, self.pins.bootsel, self.state().bootsel_high)?;
         Ok(if on { "the camera enters its bootrom at every start of the backpack" } else { "the camera boots normally" }.into())
+    }
+
+    /// The camera's power when the backpack powers up: on, off, or as it was last switched.
+    pub fn set_power_start(&self, mode: &str) -> Result<String, String> {
+        let (value, said) = match mode {
+            "on" => (0, "the camera powers on with the backpack"),
+            "off" => (1, "the camera stays off when the backpack powers up"),
+            "last" => (2, "the camera comes back as it was last switched"),
+            _ => return Err("power_start must be on, off or last".into()),
+        };
+        let store = EspNvs::new(self.nvs.clone(), NAMESPACE, true).map_err(|err| format!("opening NVS: {err}"))?;
+        store.set_u8(POWER_START, value).map_err(|err| err.to_string())?;
+        if value == 2 {
+            // From now on as it is now: the switching before this was not kept.
+            let off = !self.state().powered;
+            store.set_u8(POWER_LAST_OFF, u8::from(off)).map_err(|err| err.to_string())?;
+        }
+        POWER_START_SAVED.store(value, Ordering::Relaxed);
+        Ok(said.into())
+    }
+
+    /// For [`POWER_START`] `last`: keeps a switch on or off. Only these do; a power cycle or
+    /// the bootrom ends on, and would wear the flash for nothing.
+    fn keep_switched(&self, on: bool) {
+        if POWER_START_SAVED.load(Ordering::Relaxed) != 2 {
+            return;
+        }
+        let kept = EspNvs::new(self.nvs.clone(), NAMESPACE, true).and_then(|store| {
+            if store.get_u8(POWER_LAST_OFF)? == Some(u8::from(!on)) {
+                return Ok(());
+            }
+            store.set_u8(POWER_LAST_OFF, u8::from(!on))
+        });
+        if let Err(err) = kept {
+            warn!("camera: keeping the power state: {err}");
+        }
     }
 
     /// Sets BOOTSEL's sense, at once and for every boot after, answering what to tell the
@@ -704,10 +764,12 @@ impl Camera {
         match action {
             Action::PowerOn => {
                 self.state().power(&self.pins, true);
+                self.keep_switched(true);
                 Ok("power on".into())
             }
             Action::PowerOff => {
                 self.state().power(&self.pins, false);
+                self.keep_switched(false);
                 Ok("power off".into())
             }
             Action::PowerCycle => {

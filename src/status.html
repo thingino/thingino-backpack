@@ -348,9 +348,14 @@ footer .v { color: var(--ink2); }
   <div class="card-h"><svg viewBox="0 0 24 24"><path d="M3 8h3l2-3h8l2 3h3v11H3z"/><circle cx="12" cy="13" r="3.5"/></svg><h2>Camera</h2></div>
   <div class="card-b">
     <div class="setting" style="border-top:0;padding-top:0">
-      <span class="name">At backpack startup</span>
+      <span class="name">Power at backpack power-up</span>
+      <span class="seg" data-setting="power_start"><button data-v="on">On</button><button data-v="off">Off</button><button data-v="last">Last</button></span>
+      <span class="help">Whether the camera gets power when the backpack powers up. Last brings it back as Power on or Power off last left it. A restart of the backpack alone, as after an update, leaves the camera as it is.</span>
+    </div>
+    <div class="setting">
+      <span class="name">Boot at backpack power-up</span>
       <span class="seg" data-setting="startup"><button data-v="normal">Boot normally</button><button data-v="bootrom">Enter bootrom</button></span>
-      <span class="help">Enter bootrom holds the camera's boot pin from the moment the backpack powers up (not when it only restarts, as after an update), so a camera on the same supply comes up in its bootrom; one behind the power switch gets a power cycle with the pin held instead.<span id="early-hold-note" hidden> This unit's bootloader is older than that: until the backpack is flashed over USB with a full image, it only works with the power switch.</span></span>
+      <span class="help">Enter bootrom holds the camera's boot pin from the moment the backpack powers up (not when it only restarts, as after an update), so a camera on the same supply comes up in its bootrom; one behind the power switch gets a power cycle with the pin held instead. Only when the camera gets power at power-up, as set above.<span id="early-hold-note" hidden> This unit's bootloader is older than that: until the backpack is flashed over USB with a full image, it only works with the power switch.</span></span>
     </div>
     <div class="setting">
       <span class="name">BOOTSEL</span>
@@ -866,6 +871,7 @@ async function pollCamera() {
   blShow(s.bootlog);
   if (s.bootlog_s) seg($('bl-window'), String(s.bootlog_s));
   if (s.startup) seg(document.querySelector('[data-setting="startup"]'), s.startup);
+  if (s.power_start) seg(document.querySelector('[data-setting="power_start"]'), s.power_start);
   $('early-hold-note').hidden = s.early_hold !== false;
 }
 

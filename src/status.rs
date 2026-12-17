@@ -27,6 +27,8 @@
 //!   daemon is doing to the camera and for how many seconds (`dfu`, `dfu_s`), as JSON.
 //! * `POST /api/camera?action=<action>`: one of [`Action::NAMES`]; answers
 //!   `{"ok":true,"message":...}` or `{"ok":false,"error":...}`.
+//! * `POST /api/camera?power_start=on`, `off` or `last`: the camera's power when the backpack
+//!   powers up; `last` is as Power on or Power off last left it.
 //! * `POST /api/camera?startup=bootrom` or `normal`: whether the camera enters its bootrom
 //!   at every start of the backpack, as the bootrom action does. Same answers.
 //! * `POST /api/camera?bootsel=low` or `high`: what BOOTSEL does to boot from USB, now and
@@ -362,6 +364,10 @@ pub fn start(hostname: &str, camera: Arc<Camera>, wifi: Option<Wifi>, nvs: EspDe
                 };
                 return json(req, &answer(result));
             }
+            if let Some(mode) = field("power_start=") {
+                let result = camera.set_power_start(mode);
+                return json(req, &answer(result));
+            }
             if let Some(startup) = field("startup=") {
                 let result = match startup {
                     "bootrom" => camera.set_bootrom_at_start(true),
@@ -684,7 +690,7 @@ fn dfu_json() -> String {
 
 fn camera_json(status: &camera::Status) -> String {
     format!(
-        r#"{{"power":"{}","boot_pin":"{}","usb_devices":{},"usb":[{}],"stuck_s":{},"recoveries":{},"flash_lent":{},"bootsel":"{}","usb_port":"{}","usb_fought":{},"startup":"{}","early_hold":{},"usb_adapter":"{}","bootlog":{},"bootlog_s":{},"console":[{}],{}}}"#,
+        r#"{{"power":"{}","boot_pin":"{}","usb_devices":{},"usb":[{}],"stuck_s":{},"recoveries":{},"flash_lent":{},"bootsel":"{}","usb_port":"{}","usb_fought":{},"startup":"{}","power_start":"{}","early_hold":{},"usb_adapter":"{}","bootlog":{},"bootlog_s":{},"console":[{}],{}}}"#,
         if status.powered { "on" } else { "off" },
         if status.boot_held { "held" } else { "released" },
         status.enumerated,
@@ -696,6 +702,7 @@ fn camera_json(status: &camera::Status) -> String {
         if status.usb_on { "on" } else { "off" },
         status.usb_fought,
         if status.bootrom_at_start { "bootrom" } else { "normal" },
+        status.power_start,
         status.early_hold,
         if status.adapter { "on" } else { "off" },
         crate::bootlog::json(),
