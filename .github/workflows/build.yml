@@ -213,8 +213,10 @@ jobs:
       - name: Gather
         run: |
           cd dist
+          # Three images per chip: the first install, the app and the bootloader.
+          chips=$(ls *-bootloader.bin | wc -l)
           count=$(ls *.bin | wc -l)
-          test "$count" = 9 || { echo "expected 9 images, have $count:"; ls -l; exit 1; }
+          test "$chips" = 5 && test "$count" = $((chips * 3)) || { echo "expected 5 chips of 3 images, have $chips chips and $count images:"; ls -l; exit 1; }
           sha256sum *.bin > SHA256SUMS
           cat SHA256SUMS
 
