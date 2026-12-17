@@ -121,6 +121,12 @@ table.pins td:first-child { font-family: var(--mono); white-space: nowrap; width
 #dock[data-side="left"] #dock-grip, #dock[data-side="right"] #dock-grip { height: auto; width: 8px; cursor: ew-resize; }
 #dock[data-side="left"] #dock-grip::after, #dock[data-side="right"] #dock-grip::after { width: 3px; height: 3rem; }
 #dock-side button { padding-inline: .45rem; }
+/* The camera's buttons on the terminal's bar, apart from its connection's. */
+.term-cam { display: inline-flex; flex-wrap: wrap; gap: .3rem; margin-left: .6rem; padding-left: .6rem; border-left: 1px solid var(--line); }
+.term-cam button { padding: .25rem .55rem; font-size: .82rem; }
+/* Where the bar wraps (a phone, a side dock), the camera's buttons take a row of their own. */
+#dock[data-side="left"] .term-cam, #dock[data-side="right"] .term-cam { order: 9; flex-basis: 100%; margin: .2rem 0 0; padding: 0; border: 0; }
+@media (max-width: 639px) { .term-cam { order: 9; flex-basis: 100%; margin: .2rem 0 0; padding: 0; border: 0; } }
 @media (max-width: 639px) { #dock-side [data-v="left"], #dock-side [data-v="right"] { display: none; } }
 #dock-grip:hover::after { background: var(--accent); }
 #dock.folded #dock-grip { display: none; }
@@ -222,7 +228,7 @@ footer .v { color: var(--ink2); }
 
 <div class="pane" data-pane="terminal">
 <section class="card" id="term-card" >
-  <div class="card-h"><svg viewBox="0 0 24 24"><path d="M4 17l6-5-6-5M12 19h8"/></svg><h2>Terminal</h2><span class="seg" id="term-uarts"></span><span class="end"><span class="badge" id="term-badge">closed</span><button id="term-clear">Clear</button><button class="primary" id="term-open">Connect</button><span class="seg" id="dock-side" hidden title="Which edge the dock sits on"><button data-v="bottom" aria-label="Dock at the bottom">↓</button><button data-v="top" aria-label="Dock at the top">↑</button><button data-v="left" aria-label="Dock on the left">←</button><button data-v="right" aria-label="Dock on the right">→</button></span><button id="term-move" title="Dock the terminal to the edge of every tab">Dock</button><button id="term-fold" hidden aria-label="Fold the terminal" title="Fold to this bar; it stays connected">▾</button></span></div>
+  <div class="card-h"><svg viewBox="0 0 24 24"><path d="M4 17l6-5-6-5M12 19h8"/></svg><h2>Terminal</h2><span class="seg" id="term-uarts"></span><span class="term-cam" title="The camera, from here"><button id="term-power">Power off</button><button data-action="power-cycle" title="Cut the power for a second, then turn it back on">Power cycle</button><button data-action="bootrom" title="Hold the boot pin through a power cycle, and let go once the bootrom shows up on USB">Bootrom</button><button id="term-boot" title="Hold the boot pin and BOOTSEL, so the next power-on boots from USB">Hold boot</button></span><span class="end"><span class="badge" id="term-badge">closed</span><button id="term-clear">Clear</button><button class="primary" id="term-open">Connect</button><span class="seg" id="dock-side" hidden title="Which edge the dock sits on"><button data-v="bottom" aria-label="Dock at the bottom">↓</button><button data-v="top" aria-label="Dock at the top">↑</button><button data-v="left" aria-label="Dock on the left">←</button><button data-v="right" aria-label="Dock on the right">→</button></span><button id="term-move" title="Dock the terminal to the edge of every tab">Dock</button><button id="term-fold" hidden aria-label="Fold the terminal" title="Fold to this bar; it stays connected">▾</button></span></div>
   <div class="card-b">
   <div id="terms"></div>
   <p class="muted term-help">Each UART is also on its own TCP port, raw. Up to four clients share it, this terminal, socat and an agent alike: all see the output, and any of them can type. Click the terminal to type; Ctrl-C over a selection copies it.</p>
@@ -766,7 +772,7 @@ function showDfu(s) {
     $('dfu-what').textContent = DFU_WORDS[s.dfu] || 'DFU · ' + s.dfu;
     $('dfu-time').textContent = '· ' + Math.floor(s.dfu_s / 60) + ':' + String(s.dfu_s % 60).padStart(2, '0');
   }
-  for (const b of [$('power-toggle'), $('boot-toggle'), ...document.querySelectorAll('[data-action="power-cycle"], [data-action="bootrom"]')]) {
+  for (const b of [$('power-toggle'), $('boot-toggle'), $('term-power'), $('term-boot'), ...document.querySelectorAll('[data-action="power-cycle"], [data-action="bootrom"]')]) {
     b.disabled = busy;
     if (busy) b.dataset.dfuTitle ??= b.title, b.title = 'Not while DFU is working on the camera';
     else if (b.dataset.dfuTitle !== undefined) { b.title = b.dataset.dfuTitle; delete b.dataset.dfuTitle; }
@@ -789,6 +795,8 @@ async function pollCamera() {
   $('st-flash').textContent = s.flash_lent ? 'Lent to flashrom' : 'Camera';
   $('power-toggle').textContent = on ? 'Power off' : 'Power on';
   $('boot-toggle').textContent = s.boot_pin === 'held' ? 'Release boot pin' : 'Hold boot pin';
+  $('term-power').textContent = on ? 'Power off' : 'Power on';
+  $('term-boot').textContent = s.boot_pin === 'held' ? 'Release boot' : 'Hold boot';
   const notes = [];
   if (s.stuck_s !== null) notes.push('A USB transfer has been unanswered for ' + s.stuck_s + ' s.');
   if (s.recoveries) notes.push(s.recoveries + ' recovery power cycle(s) so far.');
@@ -925,12 +933,12 @@ async function init() {
 for (const b of document.querySelectorAll('[data-action]')) {
   b.onclick = async () => { b.disabled = true; await act('/api/camera?action=' + b.dataset.action, b.textContent); b.disabled = false; pollCamera(); };
 }
-$('power-toggle').onclick = async () => {
+$('power-toggle').onclick = $('term-power').onclick = async () => {
   const on = camState && camState.power === 'on';
   await act('/api/camera?action=' + (on ? 'power-off' : 'power-on'));
   pollCamera();
 };
-$('boot-toggle').onclick = async () => {
+$('boot-toggle').onclick = $('term-boot').onclick = async () => {
   const held = camState && camState.boot_pin === 'held';
   await act('/api/camera?action=' + (held ? 'boot-release' : 'boot-hold'));
   pollCamera();

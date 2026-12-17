@@ -382,6 +382,10 @@ there move it to another edge, To tab puts it back on its own tab, and ▾ folds
 bar. Drag its inner edge to resize it. Settings > Terminal > Where does the same, and the
 choice is kept in the browser. On a phone, left and right dock at the bottom.
 
+The terminal's bar also has the camera's own buttons (power off or on, power cycle, enter
+bootrom, hold or release the boot pin), so a docked terminal is a whole bench: watch the
+console and drive the camera from it.
+
 ![The terminal docked at the bottom of the Camera tab, showing a camera's boot](docs/status-docked.png)
 
 #### Boot log
