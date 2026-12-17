@@ -93,7 +93,7 @@ table.pins td:first-child { font-family: var(--mono); white-space: nowrap; width
 .sw { display: inline-block; width: .65rem; height: .65rem; border-radius: 3px; margin-right: .4rem; }
 .progress { height: 6px; background: var(--bg); border-radius: 99px; overflow: hidden; margin-top: .6rem; display: none; }
 .progress div { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
-.term { margin: 0; height: 32rem; overflow-y: auto; background: var(--track); border: 1px solid var(--line); border-radius: 6px; padding: .5rem .65rem; font: 13px/1.4 var(--mono); color: var(--ink); white-space: pre; outline: none; cursor: text; }
+.term { margin: 0; height: var(--term-h, 32rem); overflow-y: auto; background: var(--track); border: 1px solid var(--line); border-radius: 6px; padding: .5rem .65rem; font: 13px/1.4 var(--mono); color: var(--ink); white-space: pre; outline: none; cursor: text; }
 .term:focus { border-color: var(--accent); }
 .term div { min-height: 1.4em; }
 .term .note { color: var(--ink3); }
@@ -129,6 +129,31 @@ table.pins td:first-child { font-family: var(--mono); white-space: nowrap; width
 @media (max-width: 639px) { .term-cam { order: 9; flex-basis: 100%; margin: .2rem 0 0; padding: 0; border: 0; } }
 @media (max-width: 639px) { #dock-side [data-v="left"], #dock-side [data-v="right"] { display: none; } }
 #dock-grip:hover::after { background: var(--accent); }
+/* The bar under the terminal: the session's state and the UART's settings, then where the
+   terminal goes. */
+.term-status { display: flex; flex-wrap: wrap; align-items: center; gap: .2rem 0; padding: .2rem .3rem .2rem .4rem; background: var(--s2); border: 1px solid var(--line); border-radius: 6px; font-size: .78rem; color: var(--ink2); }
+.term-status .ts { padding: 0 .6rem; border-left: 1px solid var(--line); white-space: nowrap; }
+.term-status .badge { margin-right: .35rem; }
+.term-status select { font: inherit; color: var(--ink-hi); background: transparent; border: 0; padding: 0; cursor: pointer; }
+.term-status select option { background: var(--s1); }
+.term-status .end { margin-left: auto; display: flex; flex-wrap: wrap; gap: .3rem; align-items: center; }
+.term-status button { padding: .15rem .55rem; font-size: .78rem; }
+.term-status .seg button { padding: .15rem .45rem; }
+.term-status [hidden] { display: none; }
+#term-grip { height: 10px; cursor: ns-resize; touch-action: none; display: flex; justify-content: center; align-items: center; }
+#term-grip::after { content: ""; width: 3rem; height: 3px; border-radius: 2px; background: var(--line); }
+#term-grip:hover::after { background: var(--accent); }
+#dock #term-grip { display: none; }
+#dock .term-status { margin-top: .4rem; }
+/* A terminal popped out into a window of its own: nothing else on the page. */
+body.popout { height: 100vh; display: flex; flex-direction: column; }
+body.popout header, body.popout #tabs, body.popout footer, body.popout #dock, body.popout .term-help, body.popout #term-grip, body.popout #term-move, body.popout #term-pop { display: none; }
+body.popout main { flex: 1; min-height: 0; max-width: none; width: 100%; box-sizing: border-box; padding: .5rem; display: flex; }
+body.popout .pane[data-pane="terminal"] { flex: 1; min-width: 0; display: flex; }
+body.popout #term-card { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+body.popout #term-card .card-b { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: .4rem; }
+body.popout #terms { flex: 1; min-height: 0; }
+body.popout .term { height: 100%; box-sizing: border-box; }
 #dock.folded #dock-grip { display: none; }
 .tabs { display: flex; gap: .25rem; border-bottom: 1px solid var(--line); margin-bottom: 1rem; overflow-x: auto; }
 .tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; color: var(--ink2); padding: .55rem .9rem; font-size: .92rem; white-space: nowrap; }
@@ -228,9 +253,11 @@ footer .v { color: var(--ink2); }
 
 <div class="pane" data-pane="terminal">
 <section class="card" id="term-card" >
-  <div class="card-h"><svg viewBox="0 0 24 24"><path d="M4 17l6-5-6-5M12 19h8"/></svg><h2>Terminal</h2><span class="seg" id="term-uarts"></span><span class="term-cam" title="The camera, from here"><button id="term-power">Power off</button><button data-action="power-cycle" title="Cut the power for a second, then turn it back on">Power cycle</button><button data-action="bootrom" title="Hold the boot pin through a power cycle, and let go once the bootrom shows up on USB">Bootrom</button><button id="term-boot" title="Hold the boot pin and BOOTSEL, so the next power-on boots from USB">Hold boot</button></span><span class="end"><span class="badge" id="term-badge">closed</span><button id="term-clear">Clear</button><button class="primary" id="term-open">Connect</button><span class="seg" id="dock-side" hidden title="Which edge the dock sits on"><button data-v="bottom" aria-label="Dock at the bottom">↓</button><button data-v="top" aria-label="Dock at the top">↑</button><button data-v="left" aria-label="Dock on the left">←</button><button data-v="right" aria-label="Dock on the right">→</button></span><button id="term-move" title="Dock the terminal to the edge of every tab">Dock</button><button id="term-fold" hidden aria-label="Fold the terminal" title="Fold to this bar; it stays connected">▾</button></span></div>
+  <div class="card-h"><svg viewBox="0 0 24 24"><path d="M4 17l6-5-6-5M12 19h8"/></svg><h2>Terminal</h2><span class="seg" id="term-uarts"></span><span class="term-cam" title="The camera, from here"><button id="term-power">Power off</button><button data-action="power-cycle" title="Cut the power for a second, then turn it back on">Power cycle</button><button data-action="bootrom" title="Hold the boot pin through a power cycle, and let go once the bootrom shows up on USB">Bootrom</button><button id="term-boot" title="Hold the boot pin and BOOTSEL, so the next power-on boots from USB">Hold boot</button></span><span class="end"><button id="term-clear">Clear</button><button class="primary" id="term-open">Connect</button><button id="term-fold" hidden aria-label="Fold the terminal" title="Fold to this bar; it stays connected">▾</button></span></div>
   <div class="card-b">
   <div id="terms"></div>
+  <div id="term-grip" title="Drag to resize"></div>
+  <div class="term-status" id="term-status"><span class="badge" id="term-badge">closed</span><span class="ts" id="ts-uart"></span><span class="ts" title="The UART's baud rate, for every client on it; 8 data bits, no parity, 1 stop bit"><select id="ts-baud" aria-label="Baud rate"></select> 8N1</span><span class="ts" id="ts-clients" hidden></span><span class="ts" id="ts-rx" title="Received since this session connected">0 B</span><span class="end"><span class="seg" id="dock-side" hidden title="Which edge the dock sits on"><button data-v="bottom" aria-label="Dock at the bottom">↓</button><button data-v="top" aria-label="Dock at the top">↑</button><button data-v="left" aria-label="Dock on the left">←</button><button data-v="right" aria-label="Dock on the right">→</button></span><button id="term-move" title="Dock the terminal to the edge of every tab">Dock</button><button id="term-pop" title="Open the terminal in a window of its own; this page lets go of the console">Pop out</button></span></div>
   <p class="muted term-help">Each UART is also on its own TCP port, raw. Up to four clients share it, this terminal, socat and an agent alike: all see the output, and any of them can type. Click the terminal to type; Ctrl-C over a selection copies it.</p>
   </div>
 </section>
@@ -750,6 +777,7 @@ $('uart-table').addEventListener('change', async (e) => {
     const i = Number(t.dataset.baud);
     const r = await act('/api/uarts?uart=' + i + '&baud=' + t.value);
     if (r.ok) U.uarts[i].baud = Number(t.value);
+    if (T) termStatus();
   }
 });
 $('term-uarts').onclick = (e) => { const b = e.target.closest('button'); if (b) termShow(Number(b.dataset.v), true); };
@@ -918,10 +946,22 @@ async function init() {
     await act('/api/board?board=' + encodeURIComponent(sel.value));
   };
   await loadUarts();
-  placeTerm(DOCK);
-  let tab = location.hash.slice(1);
-  try { tab = tab || localStorage.getItem('backpack-tab'); } catch (e) { /* private mode */ }
-  showTab(tab || 'camera');
+  const pop = new URLSearchParams(location.search).get('popout');
+  if (pop !== null) {
+    document.body.classList.add('popout');
+    placeTerm(false);
+    document.querySelector('.pane[data-pane="terminal"]').classList.add('on');
+    const i = Number(pop);
+    termShow(U.uarts[i] && U.uarts[i].on ? i : 0);
+    document.title = info.name + ' · ' + (U.uarts[T.i] ? U.uarts[T.i].name : 'terminal');
+    termCols();
+    termOpen();
+  } else {
+    placeTerm(DOCK);
+    let tab = location.hash.slice(1);
+    try { tab = tab || localStorage.getItem('backpack-tab'); } catch (e) { /* private mode */ }
+    showTab(tab || 'camera');
+  }
   if (info.wifi) { $('wifi-card').hidden = false; loadWifi(); }
   pollCamera(); setInterval(pollCamera, 2000);
   pollTemp(); setInterval(pollTemp, 10000);
@@ -1174,7 +1214,38 @@ function termState(open) {
   $('term-badge').className = 'badge ' + (open ? 'good' : '');
   $('term-open').textContent = open ? 'Disconnect' : 'Connect';
   $('term-open').className = open ? '' : 'primary';
+  termStatus(n);
 }
+// The status bar's UART half: its name, baud rate, who else is on it and what came in.
+function termStatus(n) {
+  const u = U.uarts[T.i] || { name: 'Camera SoC', baud: 115200 };
+  $('ts-uart').textContent = u.name;
+  const sel = $('ts-baud'), key = T.i + ':' + u.baud;
+  if (sel.dataset.for !== key) {
+    const bauds = BAUDS.includes(u.baud) ? BAUDS : BAUDS.concat(u.baud).sort((a, b) => a - b);
+    sel.innerHTML = bauds.map((b) => '<option' + (b === u.baud ? ' selected' : '') + '>' + b + '</option>').join('');
+    sel.dataset.for = key;
+  }
+  $('ts-clients').hidden = !(n > 1);
+  $('ts-clients').textContent = n + ' clients';
+  $('ts-clients').title = 'Others on this UART see the output and can type';
+  $('ts-rx').textContent = fmtBytes(T.rx || 0);
+}
+function fmtBytes(n) {
+  return n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(2) + ' MB';
+}
+// Received bytes, shown a few times a second rather than per frame.
+let rxShown = null;
+function termRxSoon() {
+  if (!rxShown) rxShown = setTimeout(() => { rxShown = null; if (T) $('ts-rx').textContent = fmtBytes(T.rx || 0); }, 250);
+}
+$('ts-baud').onchange = async (e) => {
+  const i = T.i, baud = Number(e.target.value);
+  const r = await act('/api/uarts?uart=' + i + '&baud=' + baud);
+  if (r.ok) { U.uarts[i].baud = baud; renderUarts(); }
+  termStatus();
+  T.el.focus();
+};
 function termOpen() {
   termCols();
   const t = T;
@@ -1193,12 +1264,13 @@ function termOpen() {
     ws.send('open');
     keep = setInterval(() => { if (ws.readyState === 1) ws.send('ping'); }, 5000);
     t.retries = 0;
+    t.rx = 0;
     if (t === T) termState(true);
     termNote('connected to ' + name);
     if (t === T) t.el.focus();
   });
   ws.onmessage = (e) => termOn(t, () => {
-    if (typeof e.data === 'string') { said = true; termNote(e.data); ws.close(); } else termFeed(t.dec.decode(e.data, { stream: true }));
+    if (typeof e.data === 'string') { said = true; termNote(e.data); ws.close(); } else { t.rx = (t.rx || 0) + e.data.byteLength; termRxSoon(); termFeed(t.dec.decode(e.data, { stream: true })); }
   });
   ws.onclose = () => termOn(t, () => {
     clearInterval(keep);
@@ -1398,6 +1470,40 @@ $('dock-grip').onpointerdown = (e) => {
   };
 };
 addEventListener('resize', padDock);
+// Dragging the grip under the terminal on its tab: its height, kept for next time.
+(() => {
+  const h = Number(stored('backpack-term-h'));
+  if (h) $('term-card').style.setProperty('--term-h', h + 'px');
+})();
+$('term-grip').onpointerdown = (e) => {
+  const grip = e.currentTarget, from = e.clientY, start = T.el.offsetHeight;
+  grip.setPointerCapture(e.pointerId);
+  grip.onpointermove = (m) => {
+    const size = Math.round(Math.min(innerHeight * 0.9, Math.max(96, start + m.clientY - from)));
+    $('term-card').style.setProperty('--term-h', size + 'px');
+  };
+  grip.onpointerup = () => {
+    grip.onpointermove = grip.onpointerup = null;
+    store('backpack-term-h', String(T.el.offsetHeight));
+    termCols();
+  };
+};
+// A window of its own, on the same UART: it takes the console over, and this page takes it
+// back once that window closes.
+$('term-pop').onclick = () => {
+  const t = T;
+  const w = open(location.pathname + '?popout=' + t.i, 'backpack-term-' + t.i, 'popup,width=960,height=640');
+  if (!w) { toast('The browser blocked the window', true); return; }
+  const was = !!t.ws;
+  termOn(t, () => { termClose(); termNote('opened in its own window'); });
+  const watch = setInterval(() => {
+    if (!w.closed) return;
+    clearInterval(watch);
+    if (T === t && !t.ws) {
+      termOn(t, () => { termNote('its window closed'); if (was) termOpen(); });
+    }
+  }, 1000);
+};
 $('term-clear').onclick = () => { T.el.textContent = ''; termLine(); T.el.focus(); };
 addEventListener('resize', () => { if (T) termCols(); });
 function termBind(el) {
