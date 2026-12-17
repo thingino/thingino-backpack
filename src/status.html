@@ -144,6 +144,20 @@ table.pins td:first-child { font-family: var(--mono); white-space: nowrap; width
 #term-grip::after { content: ""; width: 3rem; height: 3px; border-radius: 2px; background: var(--line); }
 #term-grip:hover::after { background: var(--accent); }
 #dock #term-grip { display: none; }
+/* All the UARTs at once: a pane each, side by side where they fit. */
+.tlabel { display: none; }
+.tpane[hidden] { display: none !important; }
+#terms.split { display: grid; grid-template-columns: repeat(auto-fit, minmax(26rem, 1fr)); gap: .5rem; }
+#terms.split .term { height: var(--term-h, 20rem); }
+#terms.split .tlabel { display: flex; gap: .45rem; align-items: center; padding: 0 .2rem .25rem; font-size: .75rem; color: var(--ink2); cursor: pointer; white-space: nowrap; overflow: hidden; }
+#terms.split .tlabel b { font-weight: 600; color: var(--ink); }
+#terms.split .tpane.focus .tlabel b { color: var(--accent); }
+#terms.split .tlabel .dot { width: 7px; height: 7px; }
+/* Where the terminal fills a height (a side dock, a window of its own), its panes share it. */
+#dock[data-side="left"] .tpane, #dock[data-side="right"] .tpane, body.popout .tpane { height: 100%; min-height: 0; display: flex; flex-direction: column; }
+#dock[data-side="left"] .tpane .term, #dock[data-side="right"] .tpane .term, body.popout .tpane .term { flex: 1; min-height: 0; height: auto; }
+#dock[data-side="left"] #terms.split, #dock[data-side="right"] #terms.split { grid-template-columns: 1fr; grid-auto-rows: minmax(0, 1fr); height: 100%; }
+body.popout #terms.split { grid-auto-rows: minmax(0, 1fr); height: 100%; }
 #dock .term-status { margin-top: .4rem; }
 /* A terminal popped out into a window of its own: nothing else on the page. */
 body.popout { height: 100vh; display: flex; flex-direction: column; }
@@ -719,7 +733,7 @@ function showTab(name) {
   for (const el of document.querySelectorAll('.pane')) el.classList.toggle('on', el.dataset.pane === name);
   try { localStorage.setItem('backpack-tab', name); } catch (e) { /* private mode */ }
   history.replaceState(null, '', '#' + name);
-  if (name === 'terminal') { termCols(); T.el.focus(); }
+  if (name === 'terminal') { termColsAll(); T.el.focus(); }
   if (name === 'camera') fitAddrs();
   if (name === 'bootlog') blPoll();
 }
@@ -748,7 +762,8 @@ function renderUarts() {
   $('console-cmds').innerHTML = on.length < 2 ? cmd('socat -,rawer,escape=0x1d tcp:' + host + ':' + info.ports.console)
     : on.map((u) => '<div class="muted" style="margin-top:.5rem">' + esc(u.name) + '</div>' + cmd('socat -,rawer,escape=0x1d tcp:' + host + ':' + u.port)).join('');
   const sw = $('term-uarts');
-  sw.innerHTML = on.map((u) => '<button data-v="' + u.i + '">' + esc(u.name) + '</button>').join('');
+  sw.innerHTML = on.map((u) => '<button data-v="' + u.i + '">' + esc(u.name) + '</button>').join('')
+    + (on.length > 1 ? '<button data-v="all" title="Every UART at once, a pane each">All</button>' : '');
   sw.hidden = on.length < 2;
   termShow(T && U.uarts[T.i] && U.uarts[T.i].on ? T.i : 0);
   const off = on.length > 1 || !info.pins.clip;
@@ -780,7 +795,13 @@ $('uart-table').addEventListener('change', async (e) => {
     if (T) termStatus();
   }
 });
-$('term-uarts').onclick = (e) => { const b = e.target.closest('button'); if (b) termShow(Number(b.dataset.v), true); };
+$('term-uarts').onclick = (e) => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  if (b.dataset.v === 'all') { if (!splitOn()) termSplit(true); }
+  else if (splitOn()) termSplit(false, Number(b.dataset.v));
+  else termShow(Number(b.dataset.v), true);
+};
 
 function seg(el, value) {
   for (const b of el.querySelectorAll('button')) b.classList.toggle('sel', b.dataset.v === value);
@@ -951,11 +972,13 @@ async function init() {
     document.body.classList.add('popout');
     placeTerm(false);
     document.querySelector('.pane[data-pane="terminal"]').classList.add('on');
-    const i = Number(pop);
+    // This window's split is its own: the page's setting stays as it is.
+    SPLIT = pop === 'all';
+    const i = Number(pop) || 0;
     termShow(U.uarts[i] && U.uarts[i].on ? i : 0);
-    document.title = info.name + ' · ' + (U.uarts[T.i] ? U.uarts[T.i].name : 'terminal');
-    termCols();
-    termOpen();
+    document.title = info.name + ' · ' + (splitOn() ? 'all UARTs' : U.uarts[T.i] ? U.uarts[T.i].name : 'terminal');
+    termColsAll();
+    for (const t of shownTerms()) termOn(t, termOpen);
   } else {
     placeTerm(DOCK);
     let tab = location.hash.slice(1);
@@ -1062,38 +1085,78 @@ let T = null;
 
 function termFor(i) {
   if (!TS[i]) {
+    const box = document.createElement('div');
+    box.className = 'tpane';
+    const label = document.createElement('div');
+    label.className = 'tlabel';
     const el = document.createElement('pre');
     el.className = 'term';
     el.tabIndex = 0;
-    $('terms').append(el);
+    box.append(label, el);
+    $('terms').append(box);
+    label.onclick = () => el.focus();
+    // In the split, the pane clicked into is the one typed to, and the bar's.
+    el.addEventListener('focus', () => { if (splitOn() && T !== TS[i]) { T = TS[i]; termState(); } });
     const keep = T;
-    T = TS[i] = { i, ws: null, el, line: null, cells: [], x: 0, cols: 80, fg: null, bg: null, bold: false, style: '', esc: null, homed: false, dec: null };
+    T = TS[i] = { i, ws: null, el, box, label, line: null, cells: [], x: 0, cols: 80, fg: null, bg: null, bold: false, style: '', esc: null, homed: false, dec: null };
     termLine();
     termBind(el);
     T = keep || T;
   }
   return TS[i];
 }
+// All the UARTs on at once, each in a pane (the switch's "All"); more than one must be on.
+let SPLIT = false;
+try { SPLIT = localStorage.getItem('backpack-term-split') === '1'; } catch (e) { /* private mode */ }
+const splitOn = () => SPLIT && uartsOn().length > 1;
+// The terminals on screen: every UART's in the split, else the one picked.
+const shownTerms = () => (splitOn() ? uartsOn().map((u) => termFor(u.i)) : [T]);
+function termLayout() {
+  const split = splitOn();
+  const shown = shownTerms();
+  $('terms').classList.toggle('split', split);
+  for (const t of TS) if (t) { t.box.hidden = !shown.includes(t); t.box.classList.toggle('focus', split && t === T); }
+  seg($('term-uarts'), split ? 'all' : String(T.i));
+}
 function termShow(i, reconnect) {
   const was = T;
   const live = !!(was && was.ws);
-  if (was && was.i !== i && live) termClose();
+  if (!splitOn() && was && was.i !== i && live) termClose();
   T = termFor(i);
-  for (const t of TS) if (t) t.el.hidden = t !== T;
-  seg($('term-uarts'), String(i));
+  termLayout();
   termState(!!T.ws);
   if (reconnect && live && !T.ws) termOpen();
   if (reconnect) T.el.focus();
 }
 // Runs `fn` against terminal `t`, whichever is shown.
+// Switches the split on or off, keeping whatever was connected connected.
+function termSplit(on, i) {
+  const live = TS.some((t) => t && t.ws);
+  SPLIT = on;
+  try { localStorage.setItem('backpack-term-split', on ? '1' : '0'); } catch (e) { /* private mode */ }
+  if (on) {
+    termLayout();
+    if (live) for (const t of shownTerms()) if (!t.ws) termOn(t, termOpen);
+    termState();
+  } else {
+    for (const t of TS) if (t && t.i !== i && t.ws) termOn(t, termClose);
+    termShow(i, false);
+    if (live && !T.ws) termOpen();
+    T.el.focus();
+  }
+  termColsAll();
+}
+function termColsAll() { for (const t of shownTerms()) termOn(t, termCols); }
 function termOn(t, fn) { const keep = T; T = t; try { fn(); } finally { T = keep; } }
+// Redraws the page's terminal state once the event in hand is done, for the pane in focus.
+function termAfter() { setTimeout(() => { if (T) termState(); }, 0); }
 function termClose() {
   T.want = false;
   const ws = T.ws;
   if (!ws) return;
   T.ws = null;
   ws.close();
-  termState(false);
+  termAfter();
   termNote('disconnected');
 }
 
@@ -1206,15 +1269,24 @@ function termNote(text) {
 function termSend(text) {
   if (T.ws && T.ws.readyState === 1) T.ws.send(new TextEncoder().encode(text));
 }
-function termState(open) {
+function termState() {
+  const open = !!T.ws;
   // The others on this UART, from the last camera poll.
   const n = open && camState && camState.console ? camState.console[T.i] || 0 : 0;
+  const shown = shownTerms(), any = shown.some((t) => t.ws), split = shown.length > 1;
+  for (const t of shown) termLabel(t);
   $('term-badge').textContent = open ? (n > 1 ? 'connected · ' + n + ' clients' : 'connected') : 'closed';
   $('term-badge').title = n > 1 ? 'Shared: ' + (n - 1) + ' other client' + (n > 2 ? 's' : '') + ' on this UART see the output and can type' : '';
   $('term-badge').className = 'badge ' + (open ? 'good' : '');
-  $('term-open').textContent = open ? 'Disconnect' : 'Connect';
-  $('term-open').className = open ? '' : 'primary';
+  $('term-open').textContent = (any ? 'Disconnect' : 'Connect') + (split ? ' all' : '');
+  $('term-open').className = any ? '' : 'primary';
   termStatus(n);
+}
+// A pane's label in the split: its UART's name and baud rate, and whether it is connected.
+function termLabel(t) {
+  const u = U.uarts[t.i] || { name: 'UART ' + (t.i + 1), baud: 115200 };
+  t.label.innerHTML = '<span class="dot' + (t.ws ? ' on' : '') + '"></span><b>' + esc(u.name) + '</b><span>' + u.baud + ' 8N1</span>';
+  t.box.classList.toggle('focus', splitOn() && t === T);
 }
 // The status bar's UART half: its name, baud rate, who else is on it and what came in.
 function termStatus(n) {
@@ -1265,9 +1337,9 @@ function termOpen() {
     keep = setInterval(() => { if (ws.readyState === 1) ws.send('ping'); }, 5000);
     t.retries = 0;
     t.rx = 0;
-    if (t === T) termState(true);
+    termAfter();
     termNote('connected to ' + name);
-    if (t === T) t.el.focus();
+    if (!splitOn()) t.el.focus();
   });
   ws.onmessage = (e) => termOn(t, () => {
     if (typeof e.data === 'string') { said = true; termNote(e.data); ws.close(); } else { t.rx = (t.rx || 0) + e.data.byteLength; termRxSoon(); termFeed(t.dec.decode(e.data, { stream: true })); }
@@ -1276,7 +1348,7 @@ function termOpen() {
     clearInterval(keep);
     if (t.ws !== ws) return;
     t.ws = null;
-    if (t === TS[t.i]) termState(false);
+    termAfter();
     // Dropped, rather than closed by the console (taken over, say): try again a few times.
     if (!said && t.want && (t.retries || 0) < 5) {
       t.retries = (t.retries || 0) + 1;
@@ -1288,7 +1360,11 @@ function termOpen() {
     }
   });
 }
-$('term-open').onclick = () => { if (T.ws) termClose(); else termOpen(); };
+$('term-open').onclick = () => {
+  const shown = shownTerms();
+  if (shown.some((t) => t.ws)) for (const t of shown) termOn(t, termClose);
+  else for (const t of shown) termOn(t, termOpen);
+};
 /* ---------- boot log ---------- */
 // The capture shown, how much of it, and whether more is coming.
 const BL = { id: 0, at: 0, dec: new TextDecoder(), busy: false, recording: false, ended: 0 };
@@ -1400,7 +1476,7 @@ function placeTerm(dock) {
   seg($('dock-side'), SIDE);
   if (dock && document.querySelector('.pane.on[data-pane="terminal"]')) showTab('camera');
   padDock();
-  if (T) termCols();
+  if (T) termColsAll();
 }
 function moveTerm(where) {
   if (where === 'tab') {
@@ -1421,7 +1497,7 @@ function dockFold(folded) {
   $('term-fold').setAttribute('aria-label', folded ? 'Unfold the terminal' : 'Fold the terminal');
   store('backpack-term-folded', folded ? '1' : '0');
   padDock();
-  if (!folded && T) termCols();
+  if (!folded && T) termColsAll();
 }
 // Room beside the page on the dock's edge, so it never covers part of a tab.
 function padDock() {
@@ -1466,7 +1542,7 @@ $('dock-grip').onpointerdown = (e) => {
     grip.onpointermove = grip.onpointerup = null;
     if (wide) store('backpack-term-dock-w', String($('dock').offsetWidth));
     else store('backpack-term-dock-h', String(T.el.offsetHeight));
-    termCols();
+    termColsAll();
   };
 };
 addEventListener('resize', padDock);
@@ -1485,27 +1561,30 @@ $('term-grip').onpointerdown = (e) => {
   grip.onpointerup = () => {
     grip.onpointermove = grip.onpointerup = null;
     store('backpack-term-h', String(T.el.offsetHeight));
-    termCols();
+    termColsAll();
   };
 };
 // A window of its own, on the same UART: it takes the console over, and this page takes it
 // back once that window closes.
 $('term-pop').onclick = () => {
-  const t = T;
-  const w = open(location.pathname + '?popout=' + t.i, 'backpack-term-' + t.i, 'popup,width=960,height=640');
+  const which = splitOn() ? 'all' : String(T.i);
+  const w = open(location.pathname + '?popout=' + which, 'backpack-term-' + which, 'popup,width=' + (which === 'all' ? 1280 : 960) + ',height=640');
   if (!w) { toast('The browser blocked the window', true); return; }
-  const was = !!t.ws;
-  termOn(t, () => { termClose(); termNote('opened in its own window'); });
+  const handed = shownTerms().map((t) => ({ t, was: !!t.ws }));
+  for (const { t } of handed) termOn(t, () => { termClose(); termNote('opened in its own window'); });
   const watch = setInterval(() => {
     if (!w.closed) return;
     clearInterval(watch);
-    if (T === t && !t.ws) {
-      termOn(t, () => { termNote('its window closed'); if (was) termOpen(); });
+    for (const { t, was } of handed) {
+      if (shownTerms().includes(t) && !t.ws) termOn(t, () => { termNote('its window closed'); if (was) termOpen(); });
     }
   }, 1000);
 };
-$('term-clear').onclick = () => { T.el.textContent = ''; termLine(); T.el.focus(); };
-addEventListener('resize', () => { if (T) termCols(); });
+$('term-clear').onclick = () => {
+  for (const t of shownTerms()) termOn(t, () => { T.el.textContent = ''; termLine(); });
+  T.el.focus();
+};
+addEventListener('resize', () => { if (T) termColsAll(); });
 function termBind(el) {
 el.addEventListener('keydown', (e) => {
   if (!T.ws || e.metaKey) return;
