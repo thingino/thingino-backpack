@@ -82,7 +82,8 @@ images stream through it, so the default build runs without PSRAM.
   ESP32-C5-Zero (an ESP32-C5HF4: 4 MB flash, no PSRAM), whose edge brings out GPIO1 to 10:
   the S2's and S3's numbers fit, clear of the C5's strapping pins (GPIO2, 3, 7 and 25 to
   28), with the clip's HOLD on GPIO10. The board's antenna switch (GPIO26, pulled up) is
-  left alone, which selects the onboard antenna. Its USB-C port powers it and carries the
+  set by the Antenna setting
+  (onboard by default: GPIO26 low). Its USB-C port powers it and carries the
   unit's own log, which leaves UART0 for a second console. Reflashing it over that port:
   `esptool --chip esp32c5 write-flash 0x0 full.bin`.
 
@@ -737,6 +738,16 @@ curl -X POST 'http://<host>.local/api/wifi?tx_dbm=13'
 
 After a brownout reset the radio stays at 13 dBm or less until a reset for any other
 reason, whatever the setting, and `brownout` is `true`.
+
+The XIAO ESP32C6 and the ESP32-C5-Zero have an RF switch between an onboard antenna and a
+u.FL (IPEX) connector. The Wi-Fi section's Antenna setting picks one, at once and on every
+boot after, onboard by default:
+
+```sh
+curl -X POST 'http://<host>.local/api/wifi?antenna=external'   # or onboard
+```
+
+`GET /api/wifi` reports it as `antenna` (null on a board without a switch).
 
 ## Memory
 
