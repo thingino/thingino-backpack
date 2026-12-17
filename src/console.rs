@@ -71,9 +71,12 @@ const FIRST_RX_RING: usize = 8192;
 /// thread from the UARTs' input for more than about 11 ms.
 const INPUT_CHUNK: usize = 128;
 
-/// A client that takes no output for this long is dropped rather than left to stall the
-/// console, and the other clients with it.
+/// How long the console waits on a client's telnet answers; UART output never waits.
 const SEND_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// A client that has taken no output at all for this long is gone, not slow: its slot goes
+/// to whoever connects next.
+const STALL_LIMIT: Duration = Duration::from_secs(300);
 
 /// Clients sharing one UART.
 pub const MAX_CLIENTS: usize = 4;
@@ -378,6 +381,10 @@ struct Client {
     peer: SocketAddr,
     /// The telnet session of an RFC 2217 client; a raw client has none.
     session: Option<Session>,
+    /// UART bytes it could not take, since it last took some.
+    skipped: usize,
+    /// When it last could take nothing, while that lasts.
+    stalled_since: Option<std::time::Instant>,
 }
 
 fn serve(consoles: &mut [Console], camera: &Camera) -> ! {
@@ -444,7 +451,7 @@ fn serve_one(
                 crate::bootlog::feed(&output[..read]);
             }
             for (at, active) in clients.iter_mut().enumerate() {
-                if let Err(err) = send(active, &output[..read]) {
+                if let Err(err) = send(active, &output[..read], data) {
                     info!("console {}: {} dropped ({err})", index + 1, active.peer);
                     gone[at] = true;
                 }
@@ -515,7 +522,7 @@ fn serve_one(
                 };
                 if let Some(old) = replaced.or_else(|| (clients.len() >= MAX_CLIENTS).then_some(0)) {
                     let mut old = clients.remove(old);
-                    let _ = send(&mut old, format!("\r\n[console taken over by {peer}]\r\n").as_bytes());
+                    let _ = send(&mut old, format!("\r\n[console taken over by {peer}]\r\n").as_bytes(), &mut Vec::new());
                     info!("console {}: {peer} takes over from {}", index + 1, old.peer);
                     end(old, line, camera);
                 } else {
@@ -550,21 +557,80 @@ fn connect(mut stream: TcpStream, peer: SocketAddr, telnet: bool) -> Option<Clie
     } else {
         None
     };
-    Some(Client { stream, peer, session })
+    Some(Client { stream, peer, session, skipped: 0, stalled_since: None })
 }
 
 /// A UART's bytes to the client; an RFC 2217 client gets 0xFF doubled, as telnet frames it.
-fn send(client: &mut Client, bytes: &[u8]) -> io::Result<()> {
-    if client.session.is_none() {
-        return client.stream.write_all(bytes);
-    }
-    for (index, part) in bytes.split(|&byte| byte == IAC).enumerate() {
-        if index > 0 {
-            client.stream.write_all(&[IAC, IAC])?;
+/// Never waits: what the client's socket has no room for is skipped, and the page's terminal
+/// is told how much once it catches up. Fails only for a client gone, or stalled past
+/// [`STALL_LIMIT`].
+fn send(client: &mut Client, bytes: &[u8], escaped: &mut Vec<u8>) -> io::Result<()> {
+    let out = if client.session.is_some() {
+        escaped.clear();
+        for &byte in bytes {
+            escaped.push(byte);
+            if byte == IAC {
+                escaped.push(IAC);
+            }
         }
-        client.stream.write_all(part)?;
+        &escaped[..]
+    } else {
+        bytes
+    };
+    client.stream.set_nonblocking(true)?;
+    let result = send_some(client, out);
+    client.stream.set_nonblocking(false)?;
+    let written = result?;
+    if written < out.len() {
+        client.skipped += out.len() - written;
+        let since = *client.stalled_since.get_or_insert_with(std::time::Instant::now);
+        if written == 0 && since.elapsed() > STALL_LIMIT {
+            return Err(io::Error::new(ErrorKind::TimedOut, "took no output for 5 minutes"));
+        }
+    } else {
+        client.stalled_since = None;
     }
     Ok(())
+}
+
+/// Writes what fits now, after the note on skipped bytes a terminal on the page gets.
+fn send_some(client: &mut Client, out: &[u8]) -> io::Result<usize> {
+    // The page's terminal is the console's only loopback client; any other may be a tool
+    // reading binary, which a note would corrupt.
+    if client.skipped > 0 && client.peer.ip().is_loopback() {
+        let note = format!("\r\n\x1b[2m[{} bytes skipped: the page fell behind]\x1b[0m\r\n", client.skipped);
+        if write_some(&mut client.stream, note.as_bytes())? < note.len() {
+            return Ok(0);
+        }
+    }
+    let written = write_some(&mut client.stream, out)?;
+    if written > 0 {
+        client.skipped = 0;
+    }
+    // Half of a doubled 0xFF would start a telnet command: the other half goes too.
+    if client.session.is_some() && written > 0 && written < out.len() && out[written - 1] == IAC && out[written] == IAC {
+        let escaped_before = out[..written].iter().rev().take_while(|&&byte| byte == IAC).count();
+        if escaped_before % 2 == 1 {
+            client.stream.set_nonblocking(false)?;
+            client.stream.write_all(&[IAC])?;
+            return Ok(written + 1);
+        }
+    }
+    Ok(written)
+}
+
+fn write_some(stream: &mut TcpStream, bytes: &[u8]) -> io::Result<usize> {
+    let mut written = 0;
+    while written < bytes.len() {
+        match stream.write(&bytes[written..]) {
+            Ok(0) => return Err(ErrorKind::WriteZero.into()),
+            Ok(n) => written += n,
+            Err(err) if err.kind() == ErrorKind::WouldBlock => break,
+            Err(err) if err.kind() == ErrorKind::Interrupted => {}
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(written)
 }
 
 /// What an RFC 2217 client leaves behind is undone: the lines go idle, a break ends, and the
