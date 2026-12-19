@@ -163,6 +163,9 @@ struct Pins {
 struct State {
     powered: bool,
     boot_held: bool,
+    /// Held on request (Hold boot, an RFC 2217 client's DTR): it stays until released, with
+    /// no watch for the bootrom to let it go.
+    boot_kept: bool,
     tx_at: Option<Instant>,
     /// Power came on with the boot pin held at this time: the pin goes as soon as the
     /// bootrom enumerates.
@@ -220,7 +223,7 @@ impl State {
             // At once: the SoC reads its boot select as it comes out of reset.
             self.bootsel(pins);
             self.tx_at = Some(Instant::now() + TX_AFTER);
-            if self.boot_held {
+            if self.boot_held && !self.boot_kept {
                 self.boot_watch = Some(Instant::now());
                 self.boot_outcome = None;
             }
@@ -253,6 +256,7 @@ impl State {
         self.boot_held = held;
         if !held {
             self.boot_watch = None;
+            self.boot_kept = false;
         }
         self.bootsel(pins);
     }
@@ -407,6 +411,7 @@ pub fn start(
         state: Mutex::new(State {
             powered: power_on,
             boot_held: early,
+            boot_kept: false,
             tx_at: power_on.then(|| Instant::now() + TX_AFTER),
             boot_watch: None,
             boot_outcome: None,
@@ -793,7 +798,11 @@ impl Camera {
             Action::Bootrom => self.bootrom(),
             Action::BootromAtStart(early) => self.bootrom_at_start(early),
             Action::BootHold => {
-                self.state().boot(&self.pins, true);
+                let mut state = self.state();
+                state.boot(&self.pins, true);
+                state.boot_kept = true;
+                // Held now, it stays: a watch from an earlier power-on goes.
+                state.boot_watch = None;
                 Ok("boot pin held".into())
             }
             Action::BootRelease => {
@@ -916,6 +925,7 @@ impl Camera {
             if boot != state.lines_boot {
                 state.lines_boot = boot;
                 state.boot(&self.pins, boot);
+                state.boot_kept = boot;
             }
             if off != state.lines_off {
                 state.lines_off = off;
