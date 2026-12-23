@@ -1,0 +1,1 @@
+idf_component_register(SRCS psram_speed.c PRIV_REQUIRES esp_hw_support spi_flash esp_psram)

@@ -51,5 +51,6 @@ remote_component = { name = "espressif/mdns", version = "1.8" }
 # ESP-IDF's USB host library with two aborts on a misbehaving bus fixed (components/usb/
 # THINGINO.md); a component of the same name here takes the place of ESP-IDF's. And the
 # ASIX USB Ethernet adapter the camera's port can be instead (components/asixdev).
+# And the flash's speed on an S3 whose PSRAM is not found (components/psram_speed).
 [[package.metadata.esp-idf-sys.extra_components]]
-component_dirs = ["components/usb", "components/asixdev"]
+component_dirs = ["components/usb", "components/asixdev", "components/psram_speed"]

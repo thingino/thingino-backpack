@@ -15,6 +15,12 @@ fn main() {
     } else {
         println!("cargo::rustc-link-arg=-Wl,--wrap=esp_panic_handler");
     }
+    // The flash back at full speed when no PSRAM is found (components/psram_speed). Every S3
+    // build has PSRAM on.
+    if std::env::var("MCU").as_deref() == Ok("esp32s3") {
+        println!("cargo::rustc-link-arg=-Wl,--wrap=esp_psram_impl_enable");
+    }
+    println!("cargo::rerun-if-env-changed=MCU");
     // The status page, gzipped: browsers take it so, and it is a third of the size. Named,
     // as the line above makes Cargo rerun this script only for what it is told to watch.
     println!("cargo::rerun-if-changed=src/status.html");
