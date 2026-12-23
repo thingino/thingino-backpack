@@ -335,6 +335,33 @@ thingino-dfu 2.1.0 or later, and the web flasher at webflash.thingino.com does i
 IPv6 addresses go in brackets and quoted: `--host '[2001:db8::1]:5050'`. In the web
 flasher, choose remote mode and enter `<host>.local:5050`.
 
+#### Booting from RAM
+
+A whole system can run on the camera with nothing written to its flash. The bootstrap's
+U-Boot takes the kernel and an initrd into RAM over DFU, and boots them from its prompt on
+the console. Done some fifty times on a T23N with 64 MB; the addresses and `mem=` are its:
+
+1. Open the console, then bootstrap a camera in its bootrom: `thingino-dfu --host <host>.local:5050 --cpu t23n -b`.
+2. About 3 s after U-Boot's banner send one Ctrl-C, which ends its DFU gadget. At the prompt,
+   a line at a time:
+
+   ```
+   setenv dfu_alt_info 'k ram 0x82000000 0x800000;i ram 0x81800000 0x800000'
+   dfu 0 ram 0
+   ```
+3. From the computer, `--alt k -w uImage.lzma`, then `--alt i -w initrd.xz` (2 MB takes 13 s).
+4. One Ctrl-C for the prompt again, then, with the size of `initrd.xz` in hex:
+
+   ```
+   setenv bootargs mem=42M@0x0 rmem=22M@0x2a00000 console=ttyS1,115200n8 panic=0
+   setenv bootargs ${bootargs} mtdparts=spi0.0:-(flash)ro rdinit=/init rd_start=0x81800000 rd_size=<size>
+   bootm 0x82000000
+   ```
+
+The kernel needs `BLK_DEV_INITRD` and `RD_XZ`, and the camera's own device tree; `ro` in
+`mtdparts` keeps it from writing the flash. A U-Boot banner before the bootstrap or after
+`bootm` means the camera has started, or is about to start, from its flash.
+
 ### Console
 
 Up to four clients share each UART, across its raw and RFC 2217 ports and the status
@@ -465,7 +492,7 @@ BOOTSEL's sense, saved across restarts.
 
 #### Bootrom at startup
 
-`POST /api/camera?startup=bootrom`, or Enter bootrom under At backpack startup on the
+`POST /api/camera?startup=bootrom`, or Enter bootrom under Boot at backpack power-up on the
 Settings tab, saved across restarts, puts the camera into its bootrom every time the
 backpack powers up; `startup=normal` turns it off. A restart of the backpack, as after an
 update, does not put the camera into its bootrom, since it may be running.
@@ -478,6 +505,9 @@ releases it. If nothing enumerates within 10 s, it does what `bootrom` does, for
 behind the power switch. `GET /api/camera` reports the setting (`startup`) and whether the
 unit's bootloader can hold the pin (`early_hold`): an older one cannot, until it is
 updated (see [Firmware updates](#firmware-updates)).
+
+Leave the power off for 10 s before switching on. After 4 s the camera now and then missed
+the held pin and started from its flash; after 10 s, in 49 power-ups, it never did.
 
 #### USB port
 
@@ -781,6 +811,9 @@ network you trust.
   is the current peak. After a brownout reset the radio comes up at 13 dBm instead of 20,
   until a reset for any other reason; a camera and the ESP32 on one weak USB port need a
   powered hub. Brownouts while the unit runs: lower the TX power on the status page.
+- **An update that is gone after a restart**: a reset before the new firmware has confirmed
+  itself puts the old one back. A camera booting on the same supply can cause it, by a
+  brownout. Keep it in its bootrom for the update ([Bootrom at startup](#bootrom-at-startup)).
 - **flashrom reads that differ between runs**: the clip's leads pick up the radio, or the
   chip's supply sags when it transmits. Shorten the leads, put 100 nF across the chip's VCC
   and GND, lower `spispeed=`, or lower the TX power on the status page. A test chip on long
