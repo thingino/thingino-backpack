@@ -95,9 +95,9 @@ const NETIF_KEY: &core::ffi::CStr = eth::NETIF_KEY;
 #[cfg(feature = "usb")]
 const NO_FIRMWARE_DIR: &str = "/no-loaders";
 
-/// Request payloads over this are streamed rather than held. A streamed BOOTSTRAP still
-/// holds its stage-1 image whole, so this has to cover every SPL; A1N's, the largest, is
-/// 34 KB.
+/// Request payloads over this are streamed rather than held. A streamed BOOTSTRAP keeps its
+/// stage-1 image in 4 KB pieces, but refuses one over this, so it still has to cover every
+/// SPL; A1N's, the largest, is 35 KB.
 #[cfg(feature = "usb")]
 const STREAM_ABOVE: u32 = 64 * 1024;
 
