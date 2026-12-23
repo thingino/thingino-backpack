@@ -281,7 +281,7 @@ footer .v { color: var(--ink2); }
 
 <div class="pane" data-pane="bootlog">
 <section class="card">
-  <div class="card-h"><svg viewBox="0 0 24 24"><path d="M6 3h9l3 3v15H6zM9 9h6M9 13h6M9 17h4"/></svg><h2>Boot log</h2><span class="end"><span class="badge" id="bl-badge">none yet</span><button id="bl-copy" disabled>Copy</button><button id="bl-get" disabled>Download</button><button class="primary" id="bl-cycle">Power-cycle and record</button></span></div>
+  <div class="card-h"><svg viewBox="0 0 24 24"><path d="M6 3h9l3 3v15H6zM9 9h6M9 13h6M9 17h4"/></svg><h2>Boot log</h2><span class="end"><select id="bl-pick" aria-label="Which boot" hidden></select><span class="badge" id="bl-badge">none yet</span><button id="bl-copy" disabled>Copy</button><button id="bl-get" disabled>Download</button><button class="primary" id="bl-cycle">Power-cycle and record</button></span></div>
   <div class="card-b">
   <div class="row" style="align-items:center;gap:10px;margin-bottom:8px">
     <span class="muted">Record for</span>
@@ -289,7 +289,7 @@ footer .v { color: var(--ink2); }
   </div>
   <p class="muted" id="bl-state">No boot log yet: one is recorded each time the camera powers on.</p>
   <pre class="term" id="bl-text" tabindex="0"></pre>
-  <p class="muted">Records the camera's console each time it powers on, even with no terminal open. Each recording replaces the last. A camera that shares the backpack's power starts booting before recording begins, so its first lines may be missing.</p>
+  <p class="muted">Records the camera's console each time it powers on, even with no terminal open. <span id="bl-kept">Each recording replaces the last.</span> A camera that shares the backpack's power starts booting before recording begins, so its first lines may be missing.</p>
   </div>
 </section>
 </div>
@@ -949,7 +949,7 @@ async function init() {
   // What the chip has of its own, and whether this build uses it.
   const psram = info.psram && info.psram.chip_mb;
   $('meta').textContent = info.chip + (psram ? ' + ' + psram + ' MB PSRAM' : '') + ' · ' + info.version;
-  if (psram) $('meta').title = 'The chip has ' + psram + ' MB of PSRAM' + (info.psram.used ? '' : ', which this build does not use');
+  if (psram) $('meta').title = 'The chip has ' + psram + ' MB of PSRAM' + (info.psram.used ? ', in use' : info.chip === 'esp32s3' && psram >= 4 ? ', octal: the esp32s3-octal image uses it' : ', which this build does not use');
   $('foot-v').textContent = info.version;
   const host = info.name + '.local';
   $('dfu-cmds').innerHTML = cmd('thingino-dfu --host ' + host + ':' + info.ports.dfu + ' -l');
@@ -1380,21 +1380,36 @@ $('term-open').onclick = () => {
 };
 /* ---------- boot log ---------- */
 // The capture shown, how much of it, and whether more is coming.
-const BL = { id: 0, at: 0, dec: new TextDecoder(), busy: false, recording: false, ended: 0 };
+const BL = { id: 0, at: 0, dec: new TextDecoder(), busy: false, recording: false, ended: 0, pick: 0 };
 // Why a capture stopped, for the status line and the line closing the log.
 function blWhy(b) {
   if (b.stopped === 'full') return 'full after ' + b.stopped_after_s + ' s';
+  if (b.stopped === 'next') return 'ended by the next power-on after ' + b.stopped_after_s + ' s';
   if (b.stopped === 'memory') return 'out of memory after ' + b.stopped_after_s + ' s';
   return 'done after ' + b.window_s + ' s';
 }
-function blShow(b) {
+// The boots kept before the last, which a unit with PSRAM has.
+function blPicks(last) {
+  const past = (last && last.past) || [], el = $('bl-pick');
+  if (BL.pick && !past.some((p) => p.id === BL.pick)) BL.pick = 0;
+  el.hidden = !past.length;
+  if (last && last.limit > 32768) $('bl-kept').textContent = 'The last few are kept, ' + last.limit / 1024 + ' KB in all.';
+  if (document.activeElement === el) return;
+  const ago = (s) => (s < 120 ? s + ' s' : s < 7200 ? Math.round(s / 60) + ' min' : Math.round(s / 3600) + ' h') + ' ago';
+  el.innerHTML = '<option value="0">Last boot</option>' + past.map((p) => '<option value="' + p.id + '">' + ago(p.age_s) + ' · ' + Math.ceil(p.bytes / 1024) + ' KB</option>').join('');
+  el.value = String(BL.pick);
+}
+$('bl-pick').onchange = (e) => { BL.pick = Number(e.target.value); e.target.blur(); BL.id = -1; if (camState) blShow(camState.bootlog); };
+function blShow(last) {
+  blPicks(last);
+  const b = BL.pick ? last.past.find((p) => p.id === BL.pick) : last;
   $('bl-get').disabled = $('bl-copy').disabled = !b;
   if (!b) return;
   BL.recording = b.recording;
   const ago = b.age_s < 120 ? b.age_s + ' s' : Math.round(b.age_s / 60) + ' min';
   const kb = (b.bytes / 1024).toFixed(1);
-  $('bl-badge').textContent = b.recording ? 'recording' : { full: 'limit reached', memory: 'out of memory', time: 'done' }[b.stopped];
-  $('bl-badge').className = 'badge ' + (b.recording ? 'good' : (b.stopped === 'time' ? '' : 'warn'));
+  $('bl-badge').textContent = b.recording ? 'recording' : { full: 'limit reached', memory: 'out of memory', next: 'done', time: 'done' }[b.stopped];
+  $('bl-badge').className = 'badge ' + (b.recording ? 'good' : (b.stopped === 'time' || b.stopped === 'next' ? '' : 'warn'));
   const from = b.reason === 'the backpack powered up' ? 'started at power-up' : 'started when the camera was switched on';
   $('bl-state').textContent = (b.recording
     ? ['Recording', kb + ' of ' + (b.limit / 1024) + ' KB', Math.min(b.age_s, b.window_s) + ' of ' + b.window_s + ' s']
@@ -1413,6 +1428,7 @@ function blEnd(b) {
 }
 // Fetches what the view has not shown yet, as long as there is more.
 async function blPoll() {
+  if (BL.pick) return blPast();
   if (BL.busy || !document.querySelector('.pane[data-pane="bootlog"]').classList.contains('on')) return;
   BL.busy = true;
   try {
@@ -1426,14 +1442,31 @@ async function blPoll() {
       if (!bytes.length) break;
       const follow = el.scrollTop + el.clientHeight >= el.scrollHeight - 8;
       // Colors and cursor moves are dropped, carriage returns too: a log reads as plain text.
-      el.append(BL.dec.decode(bytes, { stream: true }).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\r/g, ''));
+      el.append(blText(BL.dec.decode(bytes, { stream: true })));
       BL.at = from + bytes.length;
       if (follow) el.scrollTop = el.scrollHeight;
     }
   } catch (e) { /* the next camera poll tries again */ }
   BL.busy = false;
 }
-$('bl-get').onclick = () => { location.href = '/api/bootlog?download'; };
+const blText = (text) => text.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\r/g, '');
+// One of the boots before the last: all of it at once, under the line that heads the file.
+async function blPast() {
+  const id = BL.pick;
+  if (BL.busy || BL.id === id) return;
+  BL.busy = true;
+  try {
+    const r = await fetch('/api/bootlog?boot=' + id, { cache: 'no-store' });
+    if (r.ok) {
+      const bytes = new Uint8Array(await r.arrayBuffer()), start = bytes.indexOf(10) + 1;
+      $('bl-text').textContent = blText(new TextDecoder().decode(bytes.subarray(start)));
+      $('bl-text').scrollTop = 0;
+      BL.id = id; BL.at = bytes.length - start; BL.ended = 0; BL.dec = new TextDecoder();
+    }
+  } catch (e) { /* the next camera poll tries again */ }
+  BL.busy = false;
+}
+$('bl-get').onclick = () => { location.href = '/api/bootlog?download' + (BL.pick ? '&boot=' + BL.pick : ''); };
 // The log as shown, colors gone, under the line on where it came from.
 $('bl-copy').onclick = () => {
   const b = $('bl-copy');

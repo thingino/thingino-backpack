@@ -12,10 +12,11 @@
 //! * `GET /api/log`: the unit's own recent log, as text.
 //! * `GET /api/bootlog`: the camera's boot log, from its last power-on (see
 //!   [`crate::bootlog`]); `?download` as a file. `?id=<id>&from=<byte>` is the page's live
-//!   view: the bytes it has not seen, up to 8 KB, with the capture's id and where they start
+//!   view: the bytes it has not seen, up to 32 KB, with the capture's id and where they start
 //!   in `X-Bootlog-Id` and `X-Bootlog-From`. `GET /api/camera` reports it as `bootlog`, and
 //!   how long one runs as `bootlog_s`, which `POST /api/camera?bootlog_s=` sets (5, 10, 30,
-//!   60 or 120).
+//!   60 or 120). With PSRAM the captures before the last are kept too, listed there as
+//!   `past`; `?boot=<id>` is one of them.
 //! * `POST /api/board?board=<name>`: the board the Wiring tab draws, kept on the unit;
 //!   `/api/info` has it, or a guess from the chip until one is set.
 //! * `GET /api/uarts`: each UART's on, name, baud rate, pins and TCP port, as JSON.
@@ -157,18 +158,26 @@ pub fn start(hostname: &str, camera: Arc<Camera>, wifi: Option<Wifi>, nvs: EspDe
         .fn_handler("/api/bootlog", Method::Get, |req: Request<&mut EspHttpConnection<'_>>| {
             let query = req.uri().split_once('?').map_or("", |(_, query)| query).to_owned();
             let field = |name: &str| query.split('&').find_map(|pair| pair.strip_prefix(name));
-            let Some((id, summary)) = crate::bootlog::summary() else {
+            // One of the captures before the last, by its id.
+            let boot = field("boot=").map(|id| id.parse::<u32>().unwrap_or(0));
+            let Some((id, summary)) = crate::bootlog::summary(boot) else {
                 return req
                     .into_response(404, None, &[("Content-Type", "text/plain; charset=utf-8")])?
-                    .write_all(b"no boot log yet: one is recorded when the camera powers on\n");
+                    .write_all(if boot.is_some() {
+                        b"that boot log is gone\n".as_slice()
+                    } else {
+                        b"no boot log yet: one is recorded when the camera powers on\n".as_slice()
+                    });
             };
             // The live view: what it has not seen of capture `id`, from byte `from`, up to
-            // 8 KB a request; a new capture starts again at 0. The headers say which.
-            if let (Some(seen), Some(from)) = (field("id="), field("from=")) {
+            // 8 KB a request, 32 KB with PSRAM; a new capture starts again at 0. The headers
+            // say which.
+            if let (None, Some(seen), Some(from)) = (boot, field("id="), field("from=")) {
                 let (seen, from) = (seen.parse().unwrap_or(0), from.parse().unwrap_or(0));
                 let mut pieces = Vec::new();
                 let (mut id, mut start, mut at) = (seen, from, from);
-                while pieces.len() < 8 * 1024 {
+                let most = if crate::bootlog::in_psram() { 32 * 1024 } else { 8 * 1024 };
+                while pieces.len() < most {
                     let Some((now, piece_at, piece)) = crate::bootlog::since(id, at) else { break };
                     if now != id {
                         (id, start) = (now, 0);
@@ -206,12 +215,9 @@ pub fn start(hostname: &str, camera: Arc<Camera>, wifi: Option<Wifi>, nvs: EspDe
             response.write_all(b"\n")?;
             // A piece at a time: the whole log at once could be a block the heap does not have.
             let mut at = 0;
-            while let Some((now, piece_at, piece)) = crate::bootlog::since(id, at) {
-                if now != id || piece.is_empty() {
-                    break;
-                }
+            while let Some(piece) = crate::bootlog::piece_of(id, at).filter(|piece| !piece.is_empty()) {
                 response.write_all(&piece)?;
-                at = piece_at + piece.len();
+                at += piece.len();
             }
             Ok(())
         })

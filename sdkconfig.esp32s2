@@ -9,7 +9,7 @@ CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0
 
 # Wi-Fi up leaves about 50 KB of the 320 KB internal: the radio's and lwIP's buffers go to
 # PSRAM, their code stays in flash instead of internal RAM, and the dfu-remote daemon's
-# 48 KB stack is allocated in PSRAM (src/main.rs).
+# stack is allocated in PSRAM (src/main.rs).
 CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
 CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY=y
 CONFIG_ESP_WIFI_IRAM_OPT=n

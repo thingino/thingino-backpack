@@ -28,7 +28,7 @@ nothing else attached:
   [On a bench panel](#on-a-bench-panel).
 
 Nothing is stored on the unit: the client sends the loader pair with each bootstrap, and
-images stream through it, so the default build runs without PSRAM.
+images stream through it, so a unit without PSRAM does as well.
 
 ![The status page's Camera tab while the dfu-remote daemon writes the camera's flash](docs/status-camera.png)
 
@@ -36,15 +36,16 @@ images stream through it, so the default build runs without PSRAM.
 
 | Chip     | Build                                   | Network  | Camera USB | Status           |
 |----------|-----------------------------------------|----------|------------|------------------|
-| ESP32-S3 | `./image.sh`, or `./image.sh psram`     | Wi-Fi    | full speed | in use           |
+| ESP32-S3 | `./image.sh`, or `./image.sh octal`     | Wi-Fi    | full speed | in use           |
 | ESP32-S2 | `./image.sh s2`                         | Wi-Fi    | full speed | S2 Mini, in use  |
 | ESP32-P4 | `./image.sh p4`                         | Ethernet | high speed | builds, untested |
 | ESP32-C6 | `./image.sh c6`                         | Wi-Fi    | none       | XIAO ESP32C6     |
 | ESP32-C5 | `./image.sh c5`                         | Wi-Fi    | none       | ESP32-C5-Zero    |
 
-- **ESP32-S3:** the build needs no PSRAM and runs on every S3 module. `./image.sh psram`
-  makes one that also puts octal PSRAM (N8R8, N16R8) to use; nothing needs it yet, so
-  releases leave it out.
+- **ESP32-S3:** the build runs on every S3 module, and uses quad PSRAM (R2) where there is
+  any, for longer boot logs. Octal (R8: N8R8, N16R8) takes a build of its own, `esp32s3-octal`
+  in the releases. Either runs on the other's boards, only without their PSRAM. The page's
+  header shows what the chip has.
 - **ESP32-S2:** one core and 320 KB of SRAM, which does not hold a bootstrap next to Wi-Fi,
   so the build is for modules with PSRAM (quad, like the 2 MB of an S2FN4R2), and puts all
   it can there: the heap, Wi-Fi's buffers and the daemon's stack. On boards whose only USB
@@ -217,11 +218,11 @@ Requirements:
 - ESP-IDF v5.5.5, at `~/esp/esp-idf-v5.5.5` by default (`env.sh` sets `IDF_PATH`).
 
 Cargo fetches the daemon, the DFU core and the ESP-IDF USB host backend from
-[thingino-dfu-rs](https://github.com/thingino/thingino-dfu-rs) at commit 30f84b0 (dfu protocol 2).
+[thingino-dfu-rs](https://github.com/thingino/thingino-dfu-rs) at commit e88f5c4 (dfu protocol 2).
 
 ```sh
 ./image.sh          # ESP32-S3, images/: bootloader.bin, partition-table.bin, app.bin, full.bin
-./image.sh psram    # ESP32-S3 with octal PSRAM, images/psram/
+./image.sh octal    # ESP32-S3 with octal PSRAM, images/octal/
 ./image.sh s2       # ESP32-S2, images/s2/
 ./image.sh p4       # ESP32-P4, images/p4/
 ./image.sh c6       # ESP32-C6 (XIAO ESP32C6), no USB, images/c6/
@@ -395,18 +396,20 @@ The unit records UART 1 from each camera power-on, whether or not a terminal is 
 the backpack itself powers up, which is when a camera on its supply boots, and when it
 switches the camera on. The Boot log tab shows it as it comes in, with Copy, Download and
 Power-cycle and record (which needs the power switch). Each recording replaces the last,
-and is kept in memory until the next, or a restart of the backpack.
+and is kept in memory until the next, or a restart of the backpack. With PSRAM the last
+eight are kept, in 512 KB altogether, and the tab has a list of them; the oldest makes room.
 
 - It runs for 5 s to 2 min, set on the tab (`POST /api/camera?bootlog_s=30`, kept across
-  restarts), and stops at 32 KB whatever the setting. The tab says why it stopped: its time
-  was up, the 32 KB limit, or memory running out, which ends the recording and nothing else.
+  restarts), and stops at 32 KB whatever the setting, or 512 KB with PSRAM. The tab says why
+  it stopped: its time was up, the limit, or memory running out, which ends the recording and nothing else.
 - A camera behind the power switch is recorded whole. One on the backpack's supply starts
   before the backpack's firmware has the UART, so its first moments are missing; the log
   says how many milliseconds after power-on the recording began. UART 1 is set up before
   anything else, and the bootloader (v3) leaves out its own log and, on a power-on, the
   check of the whole app, to make that as early as it can be.
 - `GET /api/bootlog` is the text, after a line on how it was made; `?download` as a file.
-  `GET /api/camera` reports it as `bootlog`.
+  `GET /api/camera` reports it as `bootlog`, with the earlier ones as `past`, and
+  `?boot=<id>` has one of those.
 
 #### Extra UARTs
 
@@ -755,8 +758,8 @@ curl -X POST 'http://<host>.local/api/wifi?antenna=external'   # or onboard
 
 ## Memory
 
-The default build runs without PSRAM, which is what the stack sizes and the streaming are
-shaped for. The log prints the internal heap every 10 s (free, lowest ever, largest block)
+Nothing but the length of the boot logs depends on PSRAM, and the stack sizes and the
+streaming are shaped for a unit without. The log prints the internal heap every 10 s (free, lowest ever, largest block)
 and every task's unused stack every minute. On a T31X with a console client attached, the
 lowest free heap is about 100 KB, reached during a bootstrap, and about 120 KB during reads
 and writes.

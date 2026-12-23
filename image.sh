@@ -4,9 +4,9 @@
 # first install: it also erases the saved Wi-Fi settings and the OTA state. app.bin is what
 # the status page takes as an update.
 #
-# `./image.sh` builds for the ESP32-S3 without PSRAM. A variant builds in a target directory
+# `./image.sh` builds for the ESP32-S3, with quad PSRAM where there is any. A variant builds in a target directory
 # of its own, so switching does not rebuild ESP-IDF each time:
-#   psram   ESP32-S3 with octal PSRAM (sdkconfig.psram)
+#   octal   ESP32-S3 with octal PSRAM (sdkconfig.octal)
 #   s2      ESP32-S2 with PSRAM (sdkconfig.esp32s2)
 #   p4      ESP32-P4 on Ethernet (sdkconfig.esp32p4)
 #   c6      ESP32-C6, the Seeed XIAO ESP32C6: no USB host, so no DFU (sdkconfig.esp32c6)
@@ -19,12 +19,12 @@ target=xtensa-esp32s3-espidf
 images=images
 case "$1" in
 "") ;;
-psram) overlay=sdkconfig.psram ;;
+octal) overlay=sdkconfig.octal ;;
 s2) chip=esp32s2 target=xtensa-esp32s2-espidf overlay=sdkconfig.esp32s2 ;;
 p4) chip=esp32p4 target=riscv32imafc-esp-espidf overlay=sdkconfig.esp32p4 ;;
 c6) chip=esp32c6 target=riscv32imac-esp-espidf overlay=sdkconfig.esp32c6 features=--no-default-features ;;
 c5) chip=esp32c5 target=riscv32imac-esp-espidf overlay=sdkconfig.esp32c5 features=--no-default-features ;;
-*) echo "usage: $0 [psram|s2|p4|c6|c5]" >&2; exit 2 ;;
+*) echo "usage: $0 [octal|s2|p4|c6|c5]" >&2; exit 2 ;;
 esac
 if [ -n "$1" ]; then
 	export CARGO_TARGET_DIR="target-$1"

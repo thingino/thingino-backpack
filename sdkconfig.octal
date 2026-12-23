@@ -1,0 +1,4 @@
+# Octal PSRAM, as on the ESP32-S3R8 (N8R8, N16R8 modules), in place of the quad of
+# sdkconfig.defaults.esp32s3: the mode is fixed at build time. On any other S3 this build
+# runs all the same, without the PSRAM.
+CONFIG_SPIRAM_MODE_OCT=y

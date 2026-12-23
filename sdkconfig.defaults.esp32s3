@@ -1,0 +1,9 @@
+# ESP32-S3: quad PSRAM where the chip has it, like the 2 MB of an S3FH4R2. A chip with octal
+# or none starts without. Small allocations stay in internal memory, and what is large or
+# asks for it goes to PSRAM: the camera's boot logs (src/bootlog.rs).
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_QUAD=y
+CONFIG_SPIRAM_SPEED_80M=y
+CONFIG_SPIRAM_USE_MALLOC=y
+CONFIG_SPIRAM_IGNORE_NOTFOUND=y
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
