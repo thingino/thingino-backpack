@@ -407,6 +407,7 @@ fn daemon(host: UsbHost) {
             Ok(listener) => listener,
             Err(err) => return error!("dfu-remote: {err}"),
         };
+        short_queue(&listener);
         match listener.local_addr() {
             Ok(bound) => info!("dfu-remote listening on {bound}"),
             Err(err) => info!("dfu-remote listening (address unknown: {err})"),
@@ -420,6 +421,15 @@ fn daemon(host: UsbHost) {
         let _ = DFU_ACTIVITY.set(state.watch());
         serve(listener, &auth, Timeouts::default(), &Origins::SHIPPED, &mut state, NoSignals).await;
     });
+}
+
+/// Lets two clients wait on a listener that serves one at a time, rather than std's 128:
+/// what each has sent stays in memory until its turn.
+pub fn short_queue(listener: &impl std::os::fd::AsRawFd) {
+    // SAFETY: a listening socket's own descriptor; listening again only sets the limit.
+    if unsafe { sys::lwip_listen(listener.as_raw_fd(), 2) } < 0 {
+        warn!("limiting a listener's queue: {}", std::io::Error::last_os_error());
+    }
 }
 
 /// Free and lowest-ever free heap, internal and PSRAM, and the stack high-water marks of the

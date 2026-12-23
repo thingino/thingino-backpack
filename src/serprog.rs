@@ -236,6 +236,7 @@ pub fn start(
         Err(err) => warn!("serprog: reading the settings: {err}"),
     }
     let listener = TcpListener::bind((Ipv6Addr::UNSPECIFIED, PORT)).map_err(|err| format!("flash programmer: {err}"))?;
+    crate::short_queue(&listener);
     let _ = PINS.set(pins);
     let _ = NVS.set(nvs);
     info!(

@@ -75,3 +75,8 @@ CONFIG_SPI_SLAVE_ISR_IN_IRAM=n
 # it brings.
 CONFIG_ESP_WIFI_ENTERPRISE_SUPPORT=n
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=n
+
+# A received packet is copied to the heap, and the radio has its buffer back at once.
+# Without it unread data holds the buffers: a dozen stalled connections took all of them,
+# and a unit that receives nothing stays that way until its power is cut.
+CONFIG_LWIP_L2_TO_L3_COPY=y
