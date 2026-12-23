@@ -25,8 +25,8 @@ opt-level = "z"
 [dependencies]
 log = "0.4"
 esp-idf-svc = "0.53"
-tdfu-usb = { git = "https://github.com/thingino/thingino-dfu-rs", rev = "15230ffc9a3a22117ab1cef4ebab66af8749ad1d", optional = true }
-tdfu-daemon = { git = "https://github.com/thingino/thingino-dfu-rs", rev = "15230ffc9a3a22117ab1cef4ebab66af8749ad1d", optional = true }
+tdfu-usb = { git = "https://github.com/thingino/thingino-dfu-rs", rev = "e88f5c452d984e6e5665af0d93939dbebfe45e45", optional = true }
+tdfu-daemon = { git = "https://github.com/thingino/thingino-dfu-rs", rev = "e88f5c452d984e6e5665af0d93939dbebfe45e45", optional = true }
 tokio = { version = "1", default-features = false, features = ["rt", "net", "time", "io-util", "macros"], optional = true }
 # The USB backend and the daemon log through tracing; with no subscriber installed, its
 # `log` feature hands their events to the ESP logger.

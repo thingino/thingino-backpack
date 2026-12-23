@@ -101,9 +101,10 @@ const NO_FIRMWARE_DIR: &str = "/no-loaders";
 #[cfg(feature = "usb")]
 const STREAM_ABOVE: u32 = 64 * 1024;
 
-/// The daemon's deepest path, a streamed write with its verify, peaks at about 35 KB.
+/// Twice what the daemon takes at its deepest: 16 KB, measured over a bootstrap, an 8 MB
+/// read, and a write of it with its verify. Its commands keep their state on the heap.
 #[cfg(feature = "usb")]
-const DAEMON_STACK: usize = 48 * 1024;
+const DAEMON_STACK: usize = 32 * 1024;
 
 const REPORT_EVERY: Duration = Duration::from_secs(10);
 /// An answer that asks for a restart reaches the client first, as a camera's

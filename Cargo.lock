@@ -1500,7 +1500,7 @@ dependencies = [
 [[package]]
 name = "tdfu-core"
 version = "2.1.1"
-source = "git+https://github.com/thingino/thingino-dfu-rs?rev=15230ffc9a3a22117ab1cef4ebab66af8749ad1d#15230ffc9a3a22117ab1cef4ebab66af8749ad1d"
+source = "git+https://github.com/thingino/thingino-dfu-rs?rev=e88f5c452d984e6e5665af0d93939dbebfe45e45#e88f5c452d984e6e5665af0d93939dbebfe45e45"
 dependencies = [
  "md-5",
  "sha2",
@@ -1511,7 +1511,7 @@ dependencies = [
 [[package]]
 name = "tdfu-daemon"
 version = "2.1.1"
-source = "git+https://github.com/thingino/thingino-dfu-rs?rev=15230ffc9a3a22117ab1cef4ebab66af8749ad1d#15230ffc9a3a22117ab1cef4ebab66af8749ad1d"
+source = "git+https://github.com/thingino/thingino-dfu-rs?rev=e88f5c452d984e6e5665af0d93939dbebfe45e45#e88f5c452d984e6e5665af0d93939dbebfe45e45"
 dependencies = [
  "socket2",
  "tdfu-core",
@@ -1526,7 +1526,7 @@ dependencies = [
 [[package]]
 name = "tdfu-proto"
 version = "2.1.1"
-source = "git+https://github.com/thingino/thingino-dfu-rs?rev=15230ffc9a3a22117ab1cef4ebab66af8749ad1d#15230ffc9a3a22117ab1cef4ebab66af8749ad1d"
+source = "git+https://github.com/thingino/thingino-dfu-rs?rev=e88f5c452d984e6e5665af0d93939dbebfe45e45#e88f5c452d984e6e5665af0d93939dbebfe45e45"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -1534,7 +1534,7 @@ dependencies = [
 [[package]]
 name = "tdfu-usb"
 version = "2.1.1"
-source = "git+https://github.com/thingino/thingino-dfu-rs?rev=15230ffc9a3a22117ab1cef4ebab66af8749ad1d#15230ffc9a3a22117ab1cef4ebab66af8749ad1d"
+source = "git+https://github.com/thingino/thingino-dfu-rs?rev=e88f5c452d984e6e5665af0d93939dbebfe45e45#e88f5c452d984e6e5665af0d93939dbebfe45e45"
 dependencies = [
  "esp-idf-sys",
  "nusb",
