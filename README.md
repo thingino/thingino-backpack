@@ -311,6 +311,7 @@ long, and the camera's power and boot buttons are greyed out until it is done.
 
 The page is built into the firmware and gets everything about the unit from the API:
 `/api/info` has its name, chip, version, uptime (`uptime_s`), ports, addresses and pins,
+the PSRAM in the chip (`psram`: `chip_mb`, and whether the build has it in use, `used`),
 and the chip's temperature (`temp_c`), which the page's header shows. That is the die's, from the chip's
 own sensor, and reads in whole degrees: a guide, not a thermometer.
 `/api/log` has the unit's own recent log, the last 8 KB of it, for a board whose log UART is

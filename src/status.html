@@ -946,7 +946,10 @@ async function init() {
   if (info.ok === false) { online(false); toast('Could not read /api/info', true); return; }
   document.title = info.name;
   $('name').textContent = info.name;
-  $('meta').textContent = info.chip + ' · ' + info.version;
+  // What the chip has of its own, and whether this build uses it.
+  const psram = info.psram && info.psram.chip_mb;
+  $('meta').textContent = info.chip + (psram ? ' + ' + psram + ' MB PSRAM' : '') + ' · ' + info.version;
+  if (psram) $('meta').title = 'The chip has ' + psram + ' MB of PSRAM' + (info.psram.used ? '' : ', which this build does not use');
   $('foot-v').textContent = info.version;
   const host = info.name + '.local';
   $('dfu-cmds').innerHTML = cmd('thingino-dfu --host ' + host + ':' + info.ports.dfu + ' -l');

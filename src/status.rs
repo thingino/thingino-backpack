@@ -530,7 +530,7 @@ fn info_json(hostname: &str, camera: (i32, i32, i32), wifi: bool) -> String {
         },
     );
     format!(
-        r#"{{"name":"{}","chip":"{}","board":"{}","version":"{}","reset":"{}","panic":{},"temp_c":{},"uptime_s":{},"wifi":{wifi},"ports":{{"dfu":{dfu},"console":{},"rfc2217":{},"serprog":{}}},"endpoints":[{endpoints}],"pins":{{"power":{},"boot":{},"bootsel":{},"tx":{tx},"rx":{rx},{USB_PINS},"clip":{clip}}}}}"#,
+        r#"{{"name":"{}","chip":"{}","board":"{}","version":"{}","reset":"{}","panic":{},"temp_c":{},"uptime_s":{},"psram":{{"chip_mb":{},"used":{}}},"wifi":{wifi},"ports":{{"dfu":{dfu},"console":{},"rfc2217":{},"serprog":{}}},"endpoints":[{endpoints}],"pins":{{"power":{},"boot":{},"bootsel":{},"tx":{tx},"rx":{rx},{USB_PINS},"clip":{clip}}}}}"#,
         json_escape(hostname),
         json_escape(&chip()),
         json_escape(&board()),
@@ -540,6 +540,9 @@ fn info_json(hostname: &str, camera: (i32, i32, i32), wifi: bool) -> String {
         temperature().map_or_else(|| "null".to_owned(), |c| format!("{c:.1}")),
         // SAFETY: a plain read of the time since the chip started.
         unsafe { sys::esp_timer_get_time() } / 1_000_000,
+        chip_psram_mb().map_or_else(|| "null".to_owned(), |mb| mb.to_string()),
+        // SAFETY: a plain read of the heap's size.
+        unsafe { sys::heap_caps_get_total_size(sys::MALLOC_CAP_SPIRAM) } > 0,
         console::PORT,
         console::RFC2217_PORT,
         serprog::PORT,
@@ -547,6 +550,36 @@ fn info_json(hostname: &str, camera: (i32, i32, i32), wifi: bool) -> String {
         camera.1,
         camera.2,
     )
+}
+
+/// The PSRAM in the chip's own package in MB, 0 for none, as its eFuses have it, whether or
+/// not this build uses it. PSRAM beside the chip on a module is not recorded there. `None`
+/// for a chip whose code is not known here.
+fn chip_psram_mb() -> Option<u32> {
+    // Bits of eFuse block 1: where the code is, and what each value means.
+    #[cfg(esp32s3)]
+    // The code's third bit was added later, away from the other two.
+    let (fields, sizes): (&[(usize, usize)], &[u32]) = (&[(131, 2), (179, 1)], &[0, 8, 2, 16, 4]);
+    #[cfg(esp32s2)]
+    let (fields, sizes): (&[(usize, usize)], &[u32]) = (&[(124, 4)], &[0, 2, 4]);
+    #[cfg(esp32c5)]
+    let (fields, sizes): (&[(usize, usize)], &[u32]) = (&[(83, 3)], &[0, 4, 8]);
+    #[cfg(esp32c6)]
+    let (fields, sizes): (&[(usize, usize)], &[u32]) = (&[], &[0]);
+    #[cfg(not(any(esp32s2, esp32s3, esp32c5, esp32c6)))]
+    let (fields, sizes): (&[(usize, usize)], &[u32]) = (&[], &[]);
+    let (mut code, mut shift) = (0_usize, 0);
+    for &(at, bits) in fields {
+        let mut value = 0_u8;
+        // SAFETY: reads at most 4 bits of a block that is always readable into `value`.
+        let read = unsafe { sys::esp_efuse_read_block(sys::esp_efuse_block_t_EFUSE_BLK1, (&raw mut value).cast(), at, bits) };
+        if read != sys::ESP_OK {
+            return None;
+        }
+        code |= usize::from(value) << shift;
+        shift += bits;
+    }
+    sizes.get(code).copied()
 }
 
 /// The chip's own temperature sensor, once installed: its handle, as an address.
