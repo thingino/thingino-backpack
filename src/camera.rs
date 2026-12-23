@@ -1058,6 +1058,7 @@ fn supervise(camera: &Camera, requests: &Receiver<Request>) {
             Err(RecvTimeoutError::Disconnected) => thread::sleep(TICK),
         }
         camera.housekeeping();
+        crate::bootlog::yield_memory();
         recovery.check(camera);
     }
 }

@@ -23,6 +23,9 @@ use esp_idf_svc::sys;
 
 const KEEP: usize = 32 * 1024;
 const CHUNK: usize = 2048;
+/// Under this much free internal memory a capture is given up for what needs it more: a
+/// flash of the camera, or the network's buffers under a flood.
+const YIELD_BELOW: usize = 40 * 1024;
 /// The capture's length, unless set otherwise, and the lengths it can be set to.
 const WINDOW_DEFAULT: u32 = 60;
 pub const WINDOWS: [u32; 5] = [5, 10, 30, 60, 120];
@@ -186,6 +189,23 @@ pub fn start(reason: &'static str) {
         short: false,
         stopped_after: None,
     });
+}
+
+/// Frees the capture if memory has run low; checked from the camera thread.
+pub fn yield_memory() {
+    // SAFETY: a plain read of the heap's counters.
+    let free = unsafe { sys::heap_caps_get_free_size(sys::MALLOC_CAP_INTERNAL) };
+    if free >= YIELD_BELOW {
+        return;
+    }
+    let Ok(mut capture) = CAPTURE.try_lock() else { return };
+    if let Some(capture) = capture.as_mut().filter(|capture| capture.len > 0) {
+        log::warn!("boot log: {} bytes given up, {free} bytes of memory left", capture.len);
+        capture.chunks = Vec::new();
+        capture.len = 0;
+        capture.short = true;
+        capture.stopped_after.get_or_insert(capture.started.elapsed());
+    }
 }
 
 /// UART 1's bytes as they come in.
