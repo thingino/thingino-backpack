@@ -24,6 +24,9 @@ rustflags = ["--cfg", "espidf_time64"]
 
 [unstable]
 build-std = ["std", "panic_abort"]
+# Without std's default `backtrace`: its symbolizer reads debug info the image does not
+# carry, and is 150 KB of it. Crashes keep a backtrace of their own (src/crash.rs).
+build-std-features = ["optimize_for_size"]
 
 [env]
 MCU = "esp32s3"
