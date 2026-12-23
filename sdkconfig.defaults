@@ -63,3 +63,15 @@ CONFIG_MDNS_ENABLE_CONSOLE_CLI=n
 # and SSDP chatter could take 32 dynamic buffers (51 KB) during a bootstrap; the
 # daemon's TCP window needs four.
 CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=16
+
+# IRAM and DRAM are one memory on these chips: code that need not be in RAM leaves it to
+# the heap. None of this runs from an interrupt that stays on during flash writes.
+CONFIG_FREERTOS_PLACE_FUNCTIONS_INTO_FLASH=y
+CONFIG_HEAP_PLACE_FUNCTION_INTO_FLASH=y
+CONFIG_RINGBUF_PLACE_FUNCTIONS_INTO_FLASH=y
+CONFIG_SPI_SLAVE_ISR_IN_IRAM=n
+
+# The setup portal takes a passphrase or an open network, so no 802.1X, nor the TLS client
+# it brings.
+CONFIG_ESP_WIFI_ENTERPRISE_SUPPORT=n
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=n
