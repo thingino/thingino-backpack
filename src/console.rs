@@ -317,6 +317,11 @@ pub fn line(
     let config = Config::new().baudrate(Hertz(baud)).rx_fifo_size(ring).tx_fifo_size(0).queue_size(0);
     let uart = UartDriver::new(uart, tx, rx, Option::<gpio::AnyIOPin>::None, Option::<gpio::AnyIOPin>::None, &config)
         .map_err(|err| format!("UART {}: {err}", index + 1))?;
+    // Nothing drives the line of a chip without power: floating, it picks up noise that reads as
+    // bytes. Held low it is one break. A pull-up would feed the chip instead.
+    // SAFETY: the pin is this UART's RX; its pulls change, its routing does not.
+    sys::esp!(unsafe { sys::gpio_set_pull_mode(rx_pin, sys::gpio_pull_mode_t_GPIO_PULLDOWN_ONLY) })
+        .map_err(|err| format!("UART {}: {err}", index + 1))?;
     BAUDS[index].store(baud, Ordering::Relaxed);
     if index == 0 {
         RX_PIN.store(rx_pin, Ordering::Relaxed);
