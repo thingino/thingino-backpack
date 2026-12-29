@@ -754,12 +754,14 @@ async function loadUarts() {
 }
 
 function renderUarts() {
-  let h = '<tr><th>On</th><th>#</th><th>Name</th><th>Baud</th><th>Pins</th><th>Port</th></tr>';
+  let h = '<tr><th>On</th><th>#</th><th>Name</th><th>Baud</th><th>RX pull</th><th>TX</th><th>Pins</th><th>Port</th></tr>';
   U.uarts.forEach((u, i) => {
     const bauds = BAUDS.includes(u.baud) ? BAUDS : BAUDS.concat(u.baud).sort((a, b) => a - b);
     h += '<tr class="' + (u.on ? '' : 'off') + '"><td><label class="switch" title="' + (i ? 'Turn UART ' + (i + 1) + ' on or off' : 'The camera SoC\'s UART is always on') + '"><input type="checkbox" data-on="' + i + '"' + (u.on ? ' checked' : '') + (i ? '' : ' disabled') + ' aria-label="UART ' + (i + 1) + ' on"><span></span></label></td><td>' + (i + 1) + '</td>'
       + '<td><input type="text" data-name="' + i + '" value="' + esc(u.name) + '" maxlength="24" aria-label="UART ' + (i + 1) + ' name"></td>'
       + '<td><select data-baud="' + i + '" aria-label="UART ' + (i + 1) + ' baud rate">' + bauds.map((b) => '<option' + (b === u.baud ? ' selected' : '') + '>' + b + '</option>').join('') + '</select></td>'
+      + '<td>' + (u.pull ? '<select data-pull="' + i + '" aria-label="UART ' + (i + 1) + ' RX pull" title="What holds RX while nothing drives it. Up is for a chip with an open-drain TX.">' + ['down', 'up', 'off'].map((p) => '<option' + (p === u.pull ? ' selected' : '') + '>' + p + '</option>').join('') + '</select>' : '') + '</td>'
+      + '<td>' + (u.tx_always === undefined ? '' : '<select data-txalways="' + i + '" aria-label="UART ' + (i + 1) + ' TX" title="When TX drives the line. Driving a camera without power can stop it from booting: use always only for a chip with its own supply."><option value="0">with camera</option><option value="1"' + (u.tx_always ? ' selected' : '') + '>always</option></select>') + '</td>'
       + '<td><code>TX GPIO' + u.tx + ' · RX GPIO' + u.rx + '</code></td><td><code>' + u.port + '</code></td></tr>';
   });
   $('uart-table').innerHTML = h;
@@ -804,6 +806,14 @@ $('uart-table').addEventListener('change', async (e) => {
     const r = await act('/api/uarts?uart=' + i + '&baud=' + t.value);
     if (r.ok) U.uarts[i].baud = Number(t.value);
     if (T) termStatus();
+  } else if (t.dataset.pull !== undefined) {
+    const i = Number(t.dataset.pull);
+    const r = await act('/api/uarts?uart=' + i + '&pull=' + t.value);
+    if (r.ok) U.uarts[i].pull = t.value; else t.value = U.uarts[i].pull;
+  } else if (t.dataset.txalways !== undefined) {
+    const i = Number(t.dataset.txalways);
+    const r = await act('/api/uarts?uart=' + i + '&tx_always=' + t.value);
+    if (r.ok) U.uarts[i].tx_always = t.value === '1'; else t.value = U.uarts[i].tx_always ? '1' : '0';
   }
 });
 $('term-uarts').onclick = (e) => {

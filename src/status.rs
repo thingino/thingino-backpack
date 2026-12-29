@@ -19,9 +19,12 @@
 //!   `past`; `?boot=<id>` is one of them.
 //! * `POST /api/board?board=<name>`: the board the Wiring tab draws, kept on the unit;
 //!   `/api/info` has it, or a guess from the chip until one is set.
-//! * `GET /api/uarts`: each UART's on, name, baud rate, pins and TCP port, as JSON.
-//! * `POST /api/uarts?uart=<0 to 2>&on=0|1`, `&name=<name>` or `&baud=<rate>`: turns UART 2 or 3
-//!   on or off (a restart), names a UART, or sets its baud rate, now and on every boot after.
+//! * `GET /api/uarts`: each UART's on, name, baud rate, RX pull, whether TX
+//!   drives with the camera off (`tx_always`), pins and TCP port, as JSON.
+//! * `POST /api/uarts?uart=<0 to 2>&on=0|1`, `&name=<name>`, `&baud=<rate>`,
+//!   `&pull=down|up|off` or `&tx_always=0|1`: turns UART 2 or 3 on or off (a restart), names a
+//!   UART, or sets its baud rate, the pull on its RX or whether TX drives with the camera off,
+//!   now and on every boot after.
 //! * `GET /api/camera`: power, boot pin, USB devices enumerated and their VID:PID, how
 //!   long a USB transfer has gone unanswered, power cycles done for recovery, BOOTSEL's
 //!   sense, how many clients each UART's console has (`console`), and what the dfu-remote
@@ -414,14 +417,29 @@ pub fn start(hostname: &str, camera: Arc<Camera>, wifi: Option<Wifi>, nvs: EspDe
             let fields = crate::pairs(query);
             let field = |name: &str| fields.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str());
             let line = field("uart").and_then(|line| line.parse::<usize>().ok());
-            let result = match (line, field("on"), field("name"), field("baud")) {
-                (Some(line), Some(on), _, _) => console::set_on(line, on == "1"),
-                (Some(line), None, Some(name), _) => console::set_name(line, name),
-                (Some(line), None, None, Some(baud)) => match baud.parse() {
-                    Ok(baud) => console::set_baud(line, baud),
-                    Err(_) => Err("baud must be a number".into()),
-                },
-                _ => Err("give uart=<0 to 2> and on=0|1, name=<name> or baud=<rate>".into()),
+            let result = match line {
+                None => Err("uart must be a number from 0".into()),
+                Some(line) => {
+                    if let Some(on) = field("on") {
+                        console::set_on(line, on == "1")
+                    } else if let Some(name) = field("name") {
+                        console::set_name(line, name)
+                    } else if let Some(baud) = field("baud") {
+                        baud.parse()
+                            .map_err(|_| "baud must be a number".to_owned())
+                            .and_then(|baud| console::set_baud(line, baud))
+                    } else if let Some(pull) = field("pull") {
+                        console::Pull::parse(pull)
+                            .ok_or_else(|| "pull must be down, up or off".to_owned())
+                            .and_then(|pull| console::set_pull(line, pull))
+                    } else {
+                        match field("tx_always") {
+                            Some("1") => console::set_tx_always(line, true),
+                            Some("0") => console::set_tx_always(line, false),
+                            _ => Err("give on=0|1, name=<name>, baud=<rate>, pull=down|up|off or tx_always=0|1".into()),
+                        }
+                    }
+                }
             };
             match result {
                 Ok(message) => json(req, &answer(Ok(message))),

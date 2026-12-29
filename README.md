@@ -454,9 +454,23 @@ curl http://<host>.local/api/uarts
 curl -X POST 'http://<host>.local/api/uarts?uart=1&on=1'      # UART 2 on, and restart
 curl -X POST 'http://<host>.local/api/uarts?uart=1&name=Battery%20MCU'
 curl -X POST 'http://<host>.local/api/uarts?uart=1&baud=57600'
+curl -X POST 'http://<host>.local/api/uarts?uart=1&pull=up'
+curl -X POST 'http://<host>.local/api/uarts?uart=1&tx_always=1'
 ```
 
 `uart` counts from 0, the camera SoC's, which is always on.
+
+`pull` is what the ESP32 holds the UART's RX at while nothing drives it, kept across restarts
+and set at once:
+
+- `down`, the default, keeps the line of a chip without power quiet.
+- `up` is for a chip whose TX is open drain, which only pulls low. It is weak, about 45k; on
+  long wires or near a power supply add a 4.7k or 10k resistor from RX to 3.3 V.
+- `off` leaves RX to the wiring.
+
+TX drives the line only while the camera's power is on, as driving a chip without power can
+stop it from booting. `tx_always=1` keeps it driving with the camera off, for a chip with a
+supply of its own. Set at once and kept too.
 
 ### Camera power and boot pin
 

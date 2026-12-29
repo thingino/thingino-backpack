@@ -98,14 +98,16 @@ static TX_PINS: [AtomicI32; 3] = [AtomicI32::new(-1), AtomicI32::new(-1), Atomic
 static UART_PORTS: [AtomicI32; 3] = [AtomicI32::new(-1), AtomicI32::new(-1), AtomicI32::new(-1)];
 static RX_PIN: AtomicI32 = AtomicI32::new(-1);
 static TX_WANTED: AtomicBool = AtomicBool::new(false);
+/// The UARTs whose TX drives whether or not the camera has power.
+static TX_ALWAYS: [AtomicBool; 3] = [AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false)];
 /// Each UART's baud rate setting, which a client's session goes back to.
 static BAUDS: [AtomicU32; 3] = [AtomicU32::new(BAUD), AtomicU32::new(BAUD), AtomicU32::new(BAUD)];
 /// The rate UART 1 was last set to, which RFC 2217 answers with: pyserial compares the
 /// answer with its request byte for byte, and the UART's own read-back is rounded.
 static BAUD_SET: AtomicU32 = AtomicU32::new(BAUD);
 
-/// Where the settings are kept: `on1` and `on2` for UART 2 and 3, `name0` to `name2`, and
-/// `baud0` to `baud2`.
+/// Where the settings are kept: `on1` and `on2` for UART 2 and 3, `name0` to `name2`,
+/// `baud0` to `baud2`, `pull0` to `pull2`, and `txalw0` to `txalw2`.
 const NAMESPACE: &str = "console";
 const NAME_MAX: usize = 24;
 const DEFAULT_NAMES: [&str; 3] = ["Camera SoC", "UART 2", "UART 3"];
@@ -113,12 +115,51 @@ static NVS: OnceLock<EspDefaultNvsPartition> = OnceLock::new();
 /// The settings as last read, as the status page polls them; a change drops it.
 static CACHED: Mutex<Option<Settings>> = Mutex::new(None);
 
+/// What the ESP32 holds a UART's RX at while nothing drives it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Pull {
+    /// The default. The line of a chip without power stays quiet: floating, it picks up noise
+    /// that reads as bytes, and a pull-up would feed the chip.
+    Down,
+    /// For a chip whose TX is open drain, which only ever pulls low.
+    Up,
+    Off,
+}
+
+impl Pull {
+    const ALL: [Self; 3] = [Self::Down, Self::Up, Self::Off];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Down => "down",
+            Self::Up => "up",
+            Self::Off => "off",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|pull| pull.name() == name)
+    }
+
+    fn apply(self, pin: i32) -> Result<(), String> {
+        let mode = match self {
+            Self::Down => sys::gpio_pull_mode_t_GPIO_PULLDOWN_ONLY,
+            Self::Up => sys::gpio_pull_mode_t_GPIO_PULLUP_ONLY,
+            Self::Off => sys::gpio_pull_mode_t_GPIO_FLOATING,
+        };
+        // SAFETY: the pin is a UART's RX; its pulls change, its routing does not.
+        sys::esp!(unsafe { sys::gpio_set_pull_mode(pin, mode) }).map_err(|err| err.to_string())
+    }
+}
+
 /// The UARTs' settings.
 #[derive(Clone)]
 pub struct Settings {
     pub on: [bool; 3],
     pub names: [String; 3],
     pub bauds: [u32; 3],
+    pub pulls: [Pull; 3],
+    pub tx_always: [bool; 3],
 }
 
 impl Settings {
@@ -144,6 +185,8 @@ fn read() -> Settings {
         on: [true, false, false],
         names: DEFAULT_NAMES.map(str::to_owned),
         bauds: [BAUD; 3],
+        pulls: [Pull::Down; 3],
+        tx_always: [false; 3],
     };
     let Some(store) = NVS.get().and_then(|nvs| EspNvs::new(nvs.clone(), NAMESPACE, true).ok()) else {
         return settings;
@@ -159,6 +202,10 @@ fn read() -> Settings {
         if let Ok(Some(baud)) = store.get_u32(&format!("baud{line}")) {
             settings.bauds[line] = baud;
         }
+        if let Ok(Some(pull)) = store.get_str(&format!("pull{line}"), &mut buf) {
+            settings.pulls[line] = Pull::parse(pull).unwrap_or(Pull::Down);
+        }
+        settings.tx_always[line] = store.get_u8(&format!("txalw{line}")).ok().flatten().is_some_and(|on| on != 0);
     }
     settings
 }
@@ -214,16 +261,39 @@ pub fn set_baud(line: usize, baud: u32) -> Result<String, String> {
     Ok(format!("UART {} at {baud} baud", line + 1))
 }
 
+/// Sets the pull on a UART's RX, now if it is on, and on every boot after.
+pub fn set_pull(line: usize, pull: Pull) -> Result<String, String> {
+    let line = line_index(line)?;
+    store()?.set_str(&format!("pull{line}"), pull.name()).map_err(|err| err.to_string())?;
+    *CACHED.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    if UART_PORTS[line].load(Ordering::SeqCst) >= 0 {
+        pull.apply(PINS[line].1)?;
+    }
+    Ok(format!("UART {} RX pull {}", line + 1, pull.name()))
+}
+
+/// Sets whether a UART's TX drives while the camera is off, now and on every boot after.
+pub fn set_tx_always(line: usize, always: bool) -> Result<String, String> {
+    let line = line_index(line)?;
+    store()?.set_u8(&format!("txalw{line}"), u8::from(always)).map_err(|err| err.to_string())?;
+    *CACHED.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    TX_ALWAYS[line].store(always, Ordering::SeqCst);
+    apply_tx();
+    Ok(format!("UART {} TX {}", line + 1, if always { "always on" } else { "on with the camera's power" }))
+}
+
 /// The UARTs as the status page shows them, as JSON.
 pub fn json() -> String {
     let settings = load();
     let uarts: Vec<String> = (0..LINES)
         .map(|line| {
             format!(
-                r#"{{"on":{},"name":"{}","baud":{},"tx":{},"rx":{},"port":{},"clients":{}}}"#,
+                r#"{{"on":{},"name":"{}","baud":{},"pull":"{}","tx_always":{},"tx":{},"rx":{},"port":{},"clients":{}}}"#,
                 settings.on[line],
                 settings.names[line].replace('\\', "\\\\").replace('"', "\\\""),
                 settings.bauds[line],
+                settings.pulls[line].name(),
+                settings.tx_always[line],
                 PINS[line].0,
                 PINS[line].1,
                 PORT + line as u16,
@@ -247,7 +317,7 @@ pub fn quiet_log() {
 }
 
 /// Drives the chips' RX from the UARTs' TX, or leaves them floating. A powered-off chip's RX
-/// must float: driven high, it back-powers the chip through its input protection and some
+/// must float, unless its UART is set otherwise: driven high, it back-powers the chip through its input protection and some
 /// SoCs then fail to cold boot.
 pub fn set_tx(wanted: bool) {
     TX_WANTED.store(wanted, Ordering::SeqCst);
@@ -262,16 +332,25 @@ pub fn camera_tx_high() -> bool {
     if pin < 0 {
         return false;
     }
-    (0..20).any(|_| {
+    // The pull-up setting alone would hold an unpowered camera's line high.
+    let pull = load().pulls[0];
+    if pull != Pull::Down {
+        let _ = Pull::Down.apply(pin);
+    }
+    let high = (0..20).any(|_| {
         std::thread::sleep(Duration::from_millis(1));
         // SAFETY: reading a pin's input level changes nothing, whoever drives it.
         let level = unsafe { sys::gpio_get_level(pin) };
-        level == 1
-    })
+        level != 0
+    });
+    if pull != Pull::Down {
+        let _ = pull.apply(pin);
+    }
+    high
 }
 
 fn apply_tx() {
-    for (pin, port) in TX_PINS.iter().zip(&UART_PORTS) {
+    for ((pin, port), always) in TX_PINS.iter().zip(&UART_PORTS).zip(&TX_ALWAYS) {
         let pin = pin.load(Ordering::SeqCst);
         let Ok(port) = sys::uart_port_t::try_from(port.load(Ordering::SeqCst)) else {
             continue;
@@ -279,7 +358,7 @@ fn apply_tx() {
         if pin < 0 {
             continue;
         }
-        if TX_WANTED.load(Ordering::SeqCst) {
+        if TX_WANTED.load(Ordering::SeqCst) || always.load(Ordering::SeqCst) {
             // SAFETY: the driver is installed; this routes its TX signal back to the pin and
             // leaves RX as it is.
             unsafe { sys::uart_set_pin(port, pin, -1, -1, -1) };
@@ -317,11 +396,9 @@ pub fn line(
     let config = Config::new().baudrate(Hertz(baud)).rx_fifo_size(ring).tx_fifo_size(0).queue_size(0);
     let uart = UartDriver::new(uart, tx, rx, Option::<gpio::AnyIOPin>::None, Option::<gpio::AnyIOPin>::None, &config)
         .map_err(|err| format!("UART {}: {err}", index + 1))?;
-    // Nothing drives the line of a chip without power: floating, it picks up noise that reads as
-    // bytes. Held low it is one break. A pull-up would feed the chip instead.
-    // SAFETY: the pin is this UART's RX; its pulls change, its routing does not.
-    sys::esp!(unsafe { sys::gpio_set_pull_mode(rx_pin, sys::gpio_pull_mode_t_GPIO_PULLDOWN_ONLY) })
-        .map_err(|err| format!("UART {}: {err}", index + 1))?;
+    let settings = load();
+    settings.pulls[index].apply(rx_pin).map_err(|err| format!("UART {}: {err}", index + 1))?;
+    TX_ALWAYS[index].store(settings.tx_always[index], Ordering::SeqCst);
     BAUDS[index].store(baud, Ordering::Relaxed);
     if index == 0 {
         RX_PIN.store(rx_pin, Ordering::Relaxed);
