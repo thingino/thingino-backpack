@@ -405,6 +405,10 @@ console sends, for this browser. A terminal whose connection drops reconnects by
 taken over by another client says so and stays closed. Each UART keeps its own scrollback.
 Full-screen programs (vi, top) need a terminal on the TCP port.
 
+Hex, on the terminal's bar, shows bytes instead, for a chip that speaks a binary protocol: 16 a
+row, with the time and what is printable, and a new row after a pause of 0.1 s. Keys are not sent
+then; the box under the terminal sends bytes, such as `a5 5a 03`.
+
 The terminal can also be docked to an edge of every tab, bottom, top, left or right, and
 stays connected as you move between tabs. Dock, on the terminal's bar, docks it; the arrows
 there move it to another edge, To tab puts it back on its own tab, and ▾ folds it to its

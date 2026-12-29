@@ -58,6 +58,7 @@ p { margin: .35rem 0; }
 .badge.warn { background: var(--warn); }
 .badge.crit { background: var(--crit); }
 .row { display: flex; flex-wrap: wrap; gap: .45rem; align-items: center; }
+.row[hidden] { display: none; }
 button { font: 500 .85rem var(--sans); padding: .4rem .8rem; border-radius: 6px; border: 1px solid var(--line); background: var(--s2); color: var(--ink-hi); cursor: pointer; transition: background .12s, border-color .12s; }
 button:hover { border-color: var(--ink3); background: #262c34; }
 button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
@@ -273,7 +274,8 @@ footer .v { color: var(--ink2); }
   <div class="card-b">
   <div id="terms"></div>
   <div id="term-grip" title="Drag to resize"></div>
-  <div class="term-status" id="term-status"><span class="badge" id="term-badge">closed</span><span class="ts" id="ts-uart"></span><span class="ts" title="The UART's baud rate, for every client on it; 8 data bits, no parity, 1 stop bit"><select id="ts-baud" aria-label="Baud rate"></select> 8N1</span><span class="ts" id="ts-clients" hidden></span><span class="ts" id="ts-rx" title="Received since this session connected">0 B</span><span class="end"><span class="seg" id="dock-side" hidden title="Which edge the dock sits on"><button data-v="bottom" aria-label="Dock at the bottom">↓</button><button data-v="top" aria-label="Dock at the top">↑</button><button data-v="left" aria-label="Dock on the left">←</button><button data-v="right" aria-label="Dock on the right">→</button></span><button id="term-move" title="Dock the terminal to the edge of every tab">Dock</button><button id="term-pop" title="Open the terminal in a window of its own; this page lets go of the console">Pop out</button></span></div>
+  <div class="term-status" id="term-status"><span class="badge" id="term-badge">closed</span><span class="ts" id="ts-uart"></span><span class="ts" title="The UART's baud rate, for every client on it; 8 data bits, no parity, 1 stop bit"><select id="ts-baud" aria-label="Baud rate"></select> 8N1</span><span class="ts" id="ts-clients" hidden></span><span class="ts" id="ts-rx" title="Received since this session connected">0 B</span><span class="end"><span class="seg" id="term-view" title="Show what comes in as text or as bytes. Hex suits a chip that speaks a binary protocol."><button data-v="text">Text</button><button data-v="hex">Hex</button></span><span class="seg" id="dock-side" hidden title="Which edge the dock sits on"><button data-v="bottom" aria-label="Dock at the bottom">↓</button><button data-v="top" aria-label="Dock at the top">↑</button><button data-v="left" aria-label="Dock on the left">←</button><button data-v="right" aria-label="Dock on the right">→</button></span><button id="term-move" title="Dock the terminal to the edge of every tab">Dock</button><button id="term-pop" title="Open the terminal in a window of its own; this page lets go of the console">Pop out</button></span></div>
+  <form class="row" id="term-hex" hidden><input type="text" id="hex-send" placeholder="Bytes to send, such as a5 5a 03" aria-label="Bytes to send, in hex" autocomplete="off" spellcheck="false" style="flex:1;min-width:10rem;padding:.35rem .5rem;font:13px var(--mono);color:var(--ink-hi);background:var(--track);border:1px solid var(--line);border-radius:6px"><button>Send</button><span class="muted" id="hex-said" role="status"></span></form>
   <p class="muted term-help">Each UART is also on its own TCP port, raw. Up to four clients share it, this terminal, socat and an agent alike: all see the output, and any of them can type. Click the terminal to type; Ctrl-C over a selection copies it.</p>
   </div>
 </section>
@@ -1282,6 +1284,7 @@ function termFeed(text) {
   if (follow) el.scrollTop = el.scrollHeight;
 }
 function termNote(text) {
+  hexEnd();
   termRender();
   if (T.cells.length) termLine();
   T.line.className = 'note';
@@ -1292,6 +1295,61 @@ function termNote(text) {
 function termSend(text) {
   if (T.ws && T.ws.readyState === 1) T.ws.send(new TextEncoder().encode(text));
 }
+// Hex: 16 bytes a row with the time of the first and what is printable, a new row after a
+// pause. Keys are not sent then; the box under the terminal takes bytes.
+let HEX = false;
+try { HEX = localStorage.getItem('backpack-term-hex') === '1'; } catch (e) { /* private mode */ }
+const HEX_ROW = 16, HEX_PAUSE = 100;
+const hex2 = (b) => b.toString(16).padStart(2, '0');
+function hexEnd() { if (T.hex) { T.hex = null; termLine(); } }
+function hexFeed(bytes) {
+  const el = T.el, now = Date.now();
+  const follow = el.scrollTop + el.clientHeight >= el.scrollHeight - 8;
+  if (T.hex && now - T.hexAt > HEX_PAUSE) hexEnd();
+  T.hexAt = now;
+  for (const b of bytes) {
+    if (T.hex && T.hex.bytes.length === HEX_ROW) hexEnd();
+    if (!T.hex) {
+      if (T.cells.length) { termRender(); termLine(); }
+      const d = new Date(now);
+      T.hex = { time: d.toTimeString().slice(0, 8) + '.' + String(d.getMilliseconds()).padStart(3, '0'), bytes: [] };
+    }
+    T.hex.bytes.push(b);
+    if (T.hex.bytes.length === HEX_ROW) hexDraw();
+  }
+  if (T.hex) hexDraw();
+  if (follow) el.scrollTop = el.scrollHeight;
+}
+function hexDraw() {
+  const { time, bytes } = T.hex;
+  T.line.textContent = time + '  ' + bytes.map(hex2).join(' ').padEnd(HEX_ROW * 3 - 1) + '  ' + bytes.map((b) => (b >= 32 && b < 127 ? String.fromCharCode(b) : '.')).join('');
+}
+// `a5 5a 03`, `a55a03` or `0xa5, 0x5a, 0x03`; null for anything else.
+function hexParse(text) {
+  const words = text.trim().split(/[\s,]+/).map((w) => w.replace(/^0x/i, ''));
+  if (!words.every((w) => /^([0-9a-f]{2})+$/i.test(w))) return null;
+  return Uint8Array.from(words.join('').match(/../g), (b) => parseInt(b, 16));
+}
+function hexView(on) {
+  for (const t of TS) if (t) termOn(t, () => { if (on) { termRender(); if (T.cells.length) termLine(); } else hexEnd(); T.esc = null; T.dec = new TextDecoder(); });
+  HEX = on;
+  seg($('term-view'), on ? 'hex' : 'text');
+  $('term-hex').hidden = !on;
+}
+$('term-view').onclick = (e) => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  hexView(b.dataset.v === 'hex');
+  try { localStorage.setItem('backpack-term-hex', HEX ? '1' : '0'); } catch (err) { /* private mode */ }
+  if (HEX) $('hex-send').focus(); else T.el.focus();
+};
+$('term-hex').onsubmit = (e) => {
+  e.preventDefault();
+  const bytes = hexParse($('hex-send').value);
+  const ready = T.ws && T.ws.readyState === 1;
+  $('hex-said').textContent = !bytes ? 'Two hex digits a byte.' : !ready ? 'Not connected.' : 'Sent ' + bytes.length + (bytes.length === 1 ? ' byte.' : ' bytes.');
+  if (bytes && ready) T.ws.send(bytes);
+};
 function termState() {
   const open = !!T.ws;
   // The others on this UART, from the last camera poll.
@@ -1365,7 +1423,7 @@ function termOpen() {
     if (!splitOn()) t.el.focus();
   });
   ws.onmessage = (e) => termOn(t, () => {
-    if (typeof e.data === 'string') { said = true; termNote(e.data); ws.close(); } else { t.rx = (t.rx || 0) + e.data.byteLength; termRxSoon(); termFeed(t.dec.decode(e.data, { stream: true })); }
+    if (typeof e.data === 'string') { said = true; termNote(e.data); ws.close(); } else { t.rx = (t.rx || 0) + e.data.byteLength; termRxSoon(); if (HEX) hexFeed(new Uint8Array(e.data)); else termFeed(t.dec.decode(e.data, { stream: true })); }
   });
   ws.onclose = () => termOn(t, () => {
     clearInterval(keep);
@@ -1496,6 +1554,7 @@ $('bl-cycle').onclick = async () => {
   $('bl-cycle').disabled = false;
   pollCamera();
 };
+hexView(HEX);
 seg($('term-colors'), PLAIN ? 'plain' : 'show');
 $('term-colors').onclick = (e) => {
   const b = e.target.closest('button');
@@ -1643,7 +1702,7 @@ $('term-clear').onclick = () => {
 addEventListener('resize', () => { if (T) termColsAll(); });
 function termBind(el) {
 el.addEventListener('keydown', (e) => {
-  if (!T.ws || e.metaKey) return;
+  if (!T.ws || e.metaKey || HEX) return;
   const k = e.key;
   let s;
   if (e.ctrlKey && !e.altKey && k.length === 1) {
@@ -1658,7 +1717,7 @@ el.addEventListener('keydown', (e) => {
   termSend(s);
 });
 el.addEventListener('paste', (e) => {
-  if (!T.ws) return;
+  if (!T.ws || HEX) return;
   e.preventDefault();
   termSend(e.clipboardData.getData('text').replace(/\r?\n/g, '\r'));
 });
