@@ -391,6 +391,13 @@ footer .v { color: var(--ink2); }
   </div>
   </div>
 </section>
+<section class="card" id="drive-card" hidden>
+  <div class="card-h"><svg viewBox="0 0 24 24"><path d="M13 3L5 14h6l-1 7 8-11h-6z"/></svg><h2>Pin drive strength</h2></div>
+  <div class="card-b">
+  <p class="muted">How hard the backpack drives each pin. Stronger wins against a camera that drives the same line, as its SoC can with the flash's CS; weaker is quieter on long wires. Each takes effect at once and is kept.</p>
+  <table class="pins" id="drive-table"></table>
+  </div>
+</section>
 <section class="card" id="wifi-card" hidden>
   <div class="card-h"><svg viewBox="0 0 24 24"><path d="M2 9a15 15 0 0 1 20 0M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0"/><circle cx="12" cy="19.5" r=".8"/></svg><h2>Wi-Fi</h2></div>
   <div class="card-b">
@@ -894,6 +901,22 @@ async function loadFlash() {
   seg(document.querySelector('[data-flash="hold"]'), f.hold);
 }
 
+const DRIVE = { power: 'Camera power', boot: 'Boot pin', bootsel: 'BOOTSEL', tx1: 'UART 1 TX', tx2: 'UART 2 TX', tx3: 'UART 3 TX',
+  cs: 'Flash CS', clk: 'Flash CLK', mosi: 'Flash MOSI', vcc: 'Flash VCC', hold: 'Flash HOLD' };
+const STRENGTHS = ['5 mA', '10 mA', '20 mA', '40 mA'];
+async function loadDrive() {
+  const d = await call('/api/drive');
+  if (d.ok === false || !d.lines) return;
+  $('drive-card').hidden = false;
+  $('drive-table').innerHTML = d.lines.map((l) => '<tr><td>' + esc(DRIVE[l.name] || l.name) + '</td><td><code>GPIO' + l.gpio + '</code></td><td><select style="width:100%;min-width:0" data-drive="' + l.name + '" data-was="' + l.strength + '" aria-label="' + esc(DRIVE[l.name] || l.name) + ' drive strength">'
+    + STRENGTHS.map((s, i) => '<option value="' + i + '"' + (i === l.strength ? ' selected' : '') + '>' + s + (i === l.default ? ', default' : '') + '</option>').join('') + '</select></td></tr>').join('');
+}
+$('drive-table').onchange = async (e) => {
+  const t = e.target;
+  const r = await act('/api/drive?' + t.dataset.drive + '=' + t.value);
+  if (r.ok) t.dataset.was = t.value; else t.value = t.dataset.was;
+};
+
 async function loadFirmware() {
   const o = await call('/api/ota');
   if (o.ok === false) return;
@@ -1013,7 +1036,7 @@ async function init() {
   if (info.wifi) { $('wifi-card').hidden = false; loadWifi(); }
   pollCamera(); setInterval(pollCamera, 2000);
   pollTemp(); setInterval(pollTemp, 10000);
-  loadFlash(); loadFirmware();
+  loadFlash(); loadDrive(); loadFirmware();
 }
 
 /* ---------- actions ---------- */

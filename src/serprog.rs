@@ -46,6 +46,7 @@ use esp_idf_svc::sys::{self, esp, EspError};
 use log::{info, warn};
 
 use crate::camera::{self, Camera, FlashLease};
+use crate::drive::{self, Line};
 
 pub const PORT: u16 = 8888;
 
@@ -222,6 +223,15 @@ pub fn start(
     let failed = |err: EspError| format!("flash programmer: {err}");
     for pin in [pins.cs, pins.clk, pins.miso, pins.vcc, pins.hold] {
         release(pin).map_err(failed)?;
+    }
+    for (line, pin) in [
+        (Line::Cs, pins.cs),
+        (Line::Clk, pins.clk),
+        (Line::Mosi, pins.mosi),
+        (Line::Vcc, pins.vcc),
+        (Line::Hold, pins.hold),
+    ] {
+        drive::register(line, pin);
     }
     // Starting matters more than the settings.
     match EspNvs::new(nvs.clone(), NAMESPACE, true) {
@@ -520,6 +530,10 @@ impl<'a> Bus<'a> {
         let started = take_chip(pins, driven).and_then(|()| start_bus(pins)).and_then(|()| {
             // CS is a GPIO of its own, deselected before it drives, so it can stay low
             // across the pieces of one operation.
+            drive::attach(Line::Cs, pins.cs);
+            drive::attach(Line::Clk, pins.clk);
+            drive::detach(Line::Boot);
+            drive::attach(Line::Mosi, pins.mosi);
             camera::configure(pins.cs, sys::gpio_mode_t_GPIO_MODE_OUTPUT, 1)?;
             add_device(hz)
         });
@@ -668,16 +682,15 @@ impl Drop for Bus<'_> {
     }
 }
 
-/// Powers the chip from its VCC pin, at full strength as it feeds the chip, then drives HOLD
-/// high: each only if set to be driven.
+/// Powers the chip from its VCC pin, then drives HOLD high: each only if set to be driven.
 fn take_chip(pins: &Pins, driven: Driven) -> Result<(), EspError> {
     if driven.vcc {
         camera::configure(pins.vcc, sys::gpio_mode_t_GPIO_MODE_OUTPUT, 1)?;
-        // SAFETY: the pin is configured just above.
-        esp!(unsafe { sys::gpio_set_drive_capability(pins.vcc, sys::gpio_drive_cap_t_GPIO_DRIVE_CAP_3) })?;
+        drive::attach(Line::Vcc, pins.vcc);
         thread::sleep(POWER_UP);
     }
     if driven.hold {
+        drive::attach(Line::Hold, pins.hold);
         camera::configure(pins.hold, sys::gpio_mode_t_GPIO_MODE_OUTPUT, 1)?;
     }
     Ok(())
@@ -685,6 +698,8 @@ fn take_chip(pins: &Pins, driven: Driven) -> Result<(), EspError> {
 
 /// Lets go of HOLD, then of VCC.
 fn release_chip(pins: &Pins) {
+    drive::detach(Line::Hold);
+    drive::detach(Line::Vcc);
     for pin in [pins.hold, pins.vcc] {
         if let Err(err) = release(pin) {
             warn!("serprog: GPIO{pin}: {err}");
@@ -715,6 +730,9 @@ fn start_bus(pins: &Pins) -> Result<(), EspError> {
 fn stop_bus(pins: &Pins) {
     // SAFETY: nothing else uses this host; with no bus it only returns an error.
     unsafe { sys::spi_bus_free(HOST) };
+    for line in [Line::Cs, Line::Clk, Line::Mosi] {
+        drive::detach(line);
+    }
     for pin in [pins.cs, pins.clk, pins.miso, pins.mosi] {
         if let Err(err) = release(pin) {
             warn!("serprog: GPIO{pin}: {err}");

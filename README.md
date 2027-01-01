@@ -673,6 +673,28 @@ bytes), the length (3) and the page size (2), little-endian, then the data; it a
 once every page is programmed, or NAK. flashrom only uses the commands it knows, so nothing
 changes for it.
 
+#### Pin drive strength
+
+How hard the unit drives each pin is a setting, from 0 (weakest, about 5 mA) to 3 (strongest,
+about 40 mA), on the Settings tab or:
+
+```sh
+curl http://<host>.local/api/drive
+curl -X POST 'http://<host>.local/api/drive?cs=3&clk=3&mosi=3'
+curl -X POST 'http://<host>.local/api/drive?cs=default'
+```
+
+The lines are the clip's `cs`, `clk`, `mosi`, `vcc` and `hold`, the UARTs' `tx1` to `tx3`, and
+the camera's `power`, `boot` and `bootsel`. Each takes effect at once and is saved across
+restarts. `boot` and `vcc` are at 3 unless set otherwise, the rest at 2. The clip's MOSI is the
+boot pin: it has the strength of `mosi` while flashrom runs and of `boot` otherwise.
+
+In circuit, a camera's SoC can drive the flash's CS against the unit, and the chip then stops
+answering partway: a stronger `cs` helps. It is no cure for a board that draws more than the VCC
+GPIO gives: power the chip from the unit's 3V3 pin there, or through a switch on it that the VCC
+GPIO turns on. On the 3V3 pin the chip has power whenever the unit does, so unplug the unit
+before moving the clip.
+
 #### From a browser
 
 A browser cannot open a TCP socket, so `POST /api/spi` on the status page's port carries the

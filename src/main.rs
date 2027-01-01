@@ -68,6 +68,7 @@ mod bootlog;
 mod camera;
 mod console;
 mod crash;
+mod drive;
 #[cfg(esp32p4)]
 mod eth;
 mod logbuf;
@@ -179,6 +180,7 @@ fn run() -> Result<(), String> {
     let (tx, rx) = (peripherals.pins.gpio1, peripherals.pins.gpio2);
     let uarts = console::settings(&nvs);
     bootlog::load(&nvs);
+    drive::load(&nvs);
     let first = console::line(0, peripherals.uart1, tx, rx, uarts.bauds[0])?;
     // A restart, as after an update, is no camera boot.
     // SAFETY: a plain read of why the chip started.

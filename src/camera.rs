@@ -47,6 +47,7 @@ use tdfu_usb::espidf::UsbHost;
 use tdfu_usb::LocalUsbBackend;
 
 use crate::console;
+use crate::drive::{self, Line};
 #[cfg(feature = "usb")]
 use crate::usb;
 
@@ -385,11 +386,10 @@ pub fn start(
     // flash low for an instant while the camera may be using it.
     configure(pins.boot, sys::gpio_mode_t_GPIO_MODE_OUTPUT_OD, u32::from(!early))
         .map_err(|err| format!("boot pin: {err}"))?;
-    // It sinks against the SoC's own driver on that line, so at full strength.
-    // SAFETY: the pin is configured above.
-    esp!(unsafe { sys::gpio_set_drive_capability(pins.boot, sys::gpio_drive_cap_t_GPIO_DRIVE_CAP_3) })
-        .map_err(|err| format!("boot pin: {err}"))?;
+    drive::attach(Line::Boot, pins.boot);
+    drive::attach(Line::Bootsel, pins.bootsel);
     configure(pins.power, sys::gpio_mode_t_GPIO_MODE_OUTPUT, u32::from(power_on)).map_err(|err| format!("power pin: {err}"))?;
+    drive::attach(Line::Power, pins.power);
     // A restart from the page latched the pin; it is driven again now, so let go.
     // SAFETY: the pin is configured above.
     unsafe { sys::gpio_hold_dis(pins.power) };
@@ -732,8 +732,7 @@ impl Camera {
         if let Err(err) = configure(self.pins.boot, sys::gpio_mode_t_GPIO_MODE_OUTPUT_OD, 1) {
             warn!("camera: boot pin: {err}");
         }
-        // SAFETY: the pin is configured just above.
-        unsafe { sys::gpio_set_drive_capability(self.pins.boot, sys::gpio_drive_cap_t_GPIO_DRIVE_CAP_3) };
+        drive::attach(Line::Boot, self.pins.boot);
         state.flash_lent = false;
         if state.parked {
             state.parked = false;

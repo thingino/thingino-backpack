@@ -36,6 +36,7 @@ use esp_idf_svc::sys;
 use log::{info, warn};
 
 use crate::camera::Camera;
+use crate::drive;
 use crate::rfc2217::{Port, Session, IAC};
 
 /// UART 1's raw port; UART 2's and 3's are the next two.
@@ -406,6 +407,7 @@ pub fn line(
     }
     UART_PORTS[index].store(i32::try_from(uart.port()).unwrap_or(-1), Ordering::SeqCst);
     TX_PINS[index].store(tx_pin, Ordering::SeqCst);
+    drive::attach([drive::Line::Tx1, drive::Line::Tx2, drive::Line::Tx3][index], tx_pin);
     apply_tx();
     // ESP-IDF registers /dev/uart only with its console on a UART; the C6's is on USB.
     if i64::from(sys::CONFIG_ESP_CONSOLE_UART_NUM) < 0 {

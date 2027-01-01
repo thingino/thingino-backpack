@@ -46,6 +46,9 @@
 //! * `GET /api/flash`: whether the flash programmer drives the chip's VCC and HOLD, as JSON.
 //! * `POST /api/flash?vcc=driven|alone&hold=driven|alone`, either or both: what it drives
 //!   from the next flashrom session on, and on every boot after. Same answers.
+//! * `GET /api/drive`: the drive strength of each pin the unit drives, as JSON.
+//! * `POST /api/drive?<line>=0..3`, one or more lines, `default` for a line's own: sets it
+//!   now and on every boot after. Same answers.
 //! * `GET /api/wifi`, on the Wi-Fi builds: the radio's TX power cap in dBm, whether this boot
 //!   followed a brownout, which holds it at 13 dBm until the next reset, and the network's
 //!   signal strength, SSID and channel, as JSON.
@@ -82,6 +85,7 @@ use esp_idf_svc::sys;
 
 use crate::camera::{self, Action, Camera};
 use crate::console;
+use crate::drive;
 use crate::ota;
 use crate::serprog;
 
@@ -447,6 +451,16 @@ pub fn start(hostname: &str, camera: Arc<Camera>, wifi: Option<Wifi>, nvs: EspDe
                     .into_response(400, None, &[("Content-Type", "application/json")])?
                     .write_all(answer(Err(error)).as_bytes()),
             }
+        })
+        .map_err(|err| format!("status page: {err}"))?;
+    server
+        .fn_handler("/api/drive", Method::Get, |req: Request<&mut EspHttpConnection<'_>>| json(req, &drive::json()))
+        .map_err(|err| format!("status page: {err}"))?;
+    server
+        .fn_handler("/api/drive", Method::Post, |req: Request<&mut EspHttpConnection<'_>>| {
+            let query = req.uri().split_once('?').map_or("", |(_, query)| query);
+            let result = drive::set(query);
+            json(req, &answer(result))
         })
         .map_err(|err| format!("status page: {err}"))?;
     server
