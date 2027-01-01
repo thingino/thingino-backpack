@@ -44,7 +44,7 @@
 //!   host and the dfu-remote daemon, saved and applied by a restart that keeps the camera's
 //!   power. `GET /api/camera` reports it (`usb_adapter`). Same answers.
 //! * `GET /api/flash`: whether the flash programmer drives the chip's VCC and HOLD, as JSON.
-//! * `POST /api/flash?vcc=driven|alone&hold=driven|alone`, either or both: what it drives
+//! * `POST /api/flash?vcc=driven|alone|off&hold=driven|alone`, either or both: what it drives
 //!   from the next flashrom session on, and on every boot after. Same answers.
 //! * `GET /api/drive`: the drive strength of each pin the unit drives, as JSON.
 //! * `POST /api/drive?<line>=0..3`, one or more lines, `default` for a line's own: sets it
@@ -472,20 +472,21 @@ pub fn start(hostname: &str, camera: Arc<Camera>, wifi: Option<Wifi>, nvs: EspDe
         .fn_handler("/api/flash", Method::Post, |req: Request<&mut EspHttpConnection<'_>>| {
             let query = req.uri().split_once('?').map_or("", |(_, query)| query);
             let field = |name: &str| query.split('&').find_map(|pair| pair.strip_prefix(name));
-            let setting = |name: &str| match field(name) {
+            let vcc = field("vcc=").map_or(Some(None), |value| serprog::Vcc::parse(value).map(Some));
+            let hold = match field("hold=") {
                 None => Some(None),
                 Some("driven") => Some(Some(true)),
                 Some("alone") => Some(Some(false)),
                 Some(_) => None,
             };
-            let (Some(vcc), Some(hold)) = (setting("vcc="), setting("hold=")) else {
-                let body = r#"{"ok":false,"error":"vcc and hold must be driven or alone"}"#;
+            let (Some(vcc), Some(hold)) = (vcc, hold) else {
+                let body = r#"{"ok":false,"error":"vcc must be driven, alone or off, and hold driven or alone"}"#;
                 return req
                     .into_response(400, None, &[("Content-Type", "application/json")])?
                     .write_all(body.as_bytes());
             };
             if vcc.is_none() && hold.is_none() {
-                let body = r#"{"ok":false,"error":"give vcc, hold or both: driven or alone"}"#;
+                let body = r#"{"ok":false,"error":"give vcc=driven|alone|off, hold=driven|alone or both"}"#;
                 return req
                     .into_response(400, None, &[("Content-Type", "application/json")])?
                     .write_all(body.as_bytes());
@@ -784,8 +785,7 @@ fn camera_json(status: &camera::Status) -> String {
 }
 
 fn flash_json(driven: serprog::Driven) -> String {
-    let name = |driven: bool| if driven { "driven" } else { "alone" };
-    format!(r#"{{"vcc":"{}","hold":"{}"}}"#, name(driven.vcc), name(driven.hold))
+    format!(r#"{{"vcc":"{}","hold":"{}"}}"#, driven.vcc.name(), if driven.hold { "driven" } else { "alone" })
 }
 
 /// dBm as quarter-dBm, rounded: 16.5 is 66.

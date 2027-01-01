@@ -636,8 +636,8 @@ off while UART 2 or 3 is on, as they take its pins ([Extra UARTs](#extra-uarts))
 
 #### VCC and HOLD
 
-Each is a setting, driven (the default) or left alone, on the status page or with `curl -X
-POST 'http://<host>.local/api/flash?vcc=alone&hold=alone'`; `GET /api/flash` reports them.
+Each is a setting, driven (the default) or left alone, and VCC can be off too, on the status
+page or with `curl -X POST 'http://<host>.local/api/flash?vcc=off&hold=driven'`; `GET /api/flash` reports them.
 They apply from the next flashrom run on, and are saved across restarts.
 
 - VCC driven: the unit powers the chip through pin 8, and the camera has to be off. This
@@ -655,6 +655,10 @@ They apply from the next flashrom run on, and are saved across restarts.
   refused, the boot pin untouched. A camera powered from elsewhere is parked by hand: hold
   the boot pin, power the camera on, then run flashrom, which takes the held pin for the
   camera parked and lets it go.
+- VCC off: nothing feeds pin 8, and the camera stays off. With HOLD driven, the chip runs on
+  what comes in through its HOLD pin, too little on some boards to wake the SoC, which then
+  stays out of the way. For reading only: erasing and writing take far more power, and a chip
+  that browns out partway is left corrupt. Read twice and compare.
 - HOLD driven: high through the session, so nothing pauses the chip. A chip with quad mode
   off needs it, on a board that leaves HOLD floating.
 - HOLD left alone: for chips in quad mode, which take HOLD for a data line and ignore it,
@@ -689,7 +693,8 @@ the camera's `power`, `boot` and `bootsel`. Each takes effect at once and is sav
 restarts. `boot`, `cs` and `vcc` are at 3 unless set otherwise, the rest at 2. The clip's MOSI is the
 boot pin: it has the strength of `mosi` while flashrom runs and of `boot` otherwise.
 
-In circuit, a camera's SoC can drive the flash's CS against the unit, and the chip then stops
+In circuit, try VCC off first ([VCC and HOLD](#vcc-and-hold)), then VCC from the unit's 3V3
+pin. A camera's SoC can drive the flash's CS against the unit, and the chip then stops
 answering partway, which is why `cs` is at 3. That is no cure for a board that draws more than the VCC
 GPIO gives: power the chip from the unit's 3V3 pin there, or through a switch on it that the VCC
 GPIO turns on. On the 3V3 pin the chip has power whenever the unit does, so unplug the unit

@@ -25,6 +25,7 @@
 //! boards where that rail also runs the SoC, whose bootrom would take the flash's pins as soon
 //! as the clip powered it, the camera is parked in its bootrom for the session instead. HOLD
 //! left alone suits chips in quad mode, which ignore it, and boards that pull it up.
+//! VCC can be off too, the camera with it: HOLD alone then feeds some chips enough to read.
 //!
 //! The protocol is flashrom's own specification (serprog-protocol.rst), version 1, with the
 //! commands flashrom uses on an SPI-only programmer.
@@ -32,7 +33,7 @@
 //! polling done here, for clients that know it; flashrom asks only for what it knows.
 
 use core::ptr;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use core::time::Duration;
 use std::io::{self, Read, Write};
 use std::net::{Ipv6Addr, TcpListener, TcpStream};
@@ -120,7 +121,8 @@ const STEADY_FOR: Duration = Duration::from_secs(1);
 /// JEDEC Read Identification, which every flash this is for answers once it is up.
 const RDID: u8 = 0x9F;
 
-/// Where the settings are kept: 0 for left alone, anything else, or nothing, for driven.
+/// Where the settings are kept: 0 for left alone, anything else, or nothing, for driven; VCC
+/// has 2 for off.
 const NAMESPACE: &str = "flash";
 const VCC_DRIVEN: &str = "vcc_driven";
 const HOLD_DRIVEN: &str = "hold_driven";
@@ -154,7 +156,7 @@ pub fn last_refusal() -> Option<String> {
     (!why.is_empty()).then(|| why.clone())
 }
 static NVS: OnceLock<EspDefaultNvsPartition> = OnceLock::new();
-static DRIVE_VCC: AtomicBool = AtomicBool::new(true);
+static VCC: AtomicU8 = AtomicU8::new(Vcc::Driven as u8);
 static DRIVE_HOLD: AtomicBool = AtomicBool::new(true);
 
 /// The clip's GPIOs, once the programmer is started.
@@ -162,10 +164,45 @@ pub fn pins() -> Option<Pins> {
     PINS.get().copied()
 }
 
-/// Which of the chip's VCC and HOLD a session drives; the others it leaves alone.
+/// Where the chip's supply comes from in a session.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Vcc {
+    /// The camera's own, its SoC parked in the bootrom.
+    Alone = 0,
+    /// The unit's VCC pin.
+    Driven = 1,
+    /// None: the chip runs on what its HOLD lets in, which is enough to read some boards'
+    /// without waking the SoC. The camera stays off.
+    Off = 2,
+}
+
+impl Vcc {
+    fn saved(value: u8) -> Self {
+        match value {
+            0 => Self::Alone,
+            2 => Self::Off,
+            _ => Self::Driven,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Alone => "alone",
+            Self::Driven => "driven",
+            Self::Off => "off",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        [Self::Alone, Self::Driven, Self::Off].into_iter().find(|vcc| vcc.name() == name)
+    }
+}
+
+/// What a session does with the chip's VCC, and whether it drives HOLD.
 #[derive(Clone, Copy)]
 pub struct Driven {
-    pub vcc: bool,
+    pub vcc: Vcc,
     pub hold: bool,
 }
 
@@ -173,7 +210,11 @@ impl Driven {
     pub fn describe(self) -> String {
         format!(
             "VCC {}, HOLD {}",
-            if self.vcc { "driven" } else { "left to the camera, parked in its bootrom for each session" },
+            match self.vcc {
+                Vcc::Driven => "driven",
+                Vcc::Alone => "left to the camera, parked in its bootrom for each session",
+                Vcc::Off => "off, the chip on what HOLD gives it",
+            },
             if self.hold { "driven high" } else { "left alone" }
         )
     }
@@ -181,21 +222,23 @@ impl Driven {
 
 pub fn driven() -> Driven {
     Driven {
-        vcc: DRIVE_VCC.load(Ordering::Relaxed),
+        vcc: Vcc::saved(VCC.load(Ordering::Relaxed)),
         hold: DRIVE_HOLD.load(Ordering::Relaxed),
     }
 }
 
 /// Sets whether sessions drive VCC and HOLD, each that is given, now and on every boot after;
 /// a session already running keeps what it started with. Answers what to tell the user.
-pub fn set_driven(vcc: Option<bool>, hold: Option<bool>) -> Result<String, String> {
+pub fn set_driven(vcc: Option<Vcc>, hold: Option<bool>) -> Result<String, String> {
     let nvs = NVS.get().ok_or("the flash programmer is not running")?;
     let store = EspNvs::new(nvs.clone(), NAMESPACE, true).map_err(|err| format!("opening NVS: {err}"))?;
-    for (value, key, flag) in [(vcc, VCC_DRIVEN, &DRIVE_VCC), (hold, HOLD_DRIVEN, &DRIVE_HOLD)] {
-        if let Some(value) = value {
-            store.set_u8(key, u8::from(value)).map_err(|err| err.to_string())?;
-            flag.store(value, Ordering::Relaxed);
-        }
+    if let Some(vcc) = vcc {
+        store.set_u8(VCC_DRIVEN, vcc as u8).map_err(|err| err.to_string())?;
+        VCC.store(vcc as u8, Ordering::Relaxed);
+    }
+    if let Some(hold) = hold {
+        store.set_u8(HOLD_DRIVEN, u8::from(hold)).map_err(|err| err.to_string())?;
+        DRIVE_HOLD.store(hold, Ordering::Relaxed);
     }
     let now = driven().describe();
     info!("serprog: {now}");
@@ -236,11 +279,13 @@ pub fn start(
     // Starting matters more than the settings.
     match EspNvs::new(nvs.clone(), NAMESPACE, true) {
         Ok(store) => {
-            for (key, flag) in [(VCC_DRIVEN, &DRIVE_VCC), (HOLD_DRIVEN, &DRIVE_HOLD)] {
-                match store.get_u8(key) {
-                    Ok(saved) => flag.store(saved != Some(0), Ordering::Relaxed),
-                    Err(err) => warn!("serprog: reading {key}: {err}"),
-                }
+            match store.get_u8(VCC_DRIVEN) {
+                Ok(saved) => VCC.store(saved.unwrap_or(Vcc::Driven as u8), Ordering::Relaxed),
+                Err(err) => warn!("serprog: reading {VCC_DRIVEN}: {err}"),
+            }
+            match store.get_u8(HOLD_DRIVEN) {
+                Ok(saved) => DRIVE_HOLD.store(saved != Some(0), Ordering::Relaxed),
+                Err(err) => warn!("serprog: reading {HOLD_DRIVEN}: {err}"),
             }
         }
         Err(err) => warn!("serprog: reading the settings: {err}"),
@@ -522,7 +567,7 @@ impl<'a> Bus<'a> {
     fn enable(pins: &'a Pins, camera: &'a Camera, hz: u32) -> Result<Self, String> {
         let driven = driven();
         // On the camera's own supply, the SoC is up too, so it is parked first.
-        let lease = camera.lend_flash(!driven.vcc)?;
+        let lease = camera.lend_flash(driven.vcc == Vcc::Alone)?;
         let tx = Dma::new(CHUNK)?;
         let rx = Dma::new(CHUNK)?;
         // Power before signals: a pin driven into an unpowered flash feeds it through its
@@ -684,7 +729,7 @@ impl Drop for Bus<'_> {
 
 /// Powers the chip from its VCC pin, then drives HOLD high: each only if set to be driven.
 fn take_chip(pins: &Pins, driven: Driven) -> Result<(), EspError> {
-    if driven.vcc {
+    if driven.vcc == Vcc::Driven {
         camera::configure(pins.vcc, sys::gpio_mode_t_GPIO_MODE_OUTPUT, 1)?;
         drive::attach(Line::Vcc, pins.vcc);
         thread::sleep(POWER_UP);

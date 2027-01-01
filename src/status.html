@@ -306,8 +306,8 @@ footer .v { color: var(--ink2); }
   <div id="serprog-cmds"></div>
   <div class="setting">
     <span class="name">VCC</span>
-    <span class="seg" data-flash="vcc"><button data-v="driven">From the backpack</button><button data-v="alone">From the camera</button></span>
-    <span class="help">From the backpack needs the camera off. From the camera is for boards whose flash shares the SoC's rail: each run power-cycles the camera with the boot pin held, so its bootrom leaves the flash alone.</span>
+    <span class="seg" data-flash="vcc"><button data-v="driven">From the backpack</button><button data-v="alone">From the camera</button><button data-v="off">Off</button></span>
+    <span class="help">From the backpack needs the camera off. From the camera is for boards whose flash shares the SoC's rail: each run power-cycles the camera with the boot pin held, so its bootrom leaves the flash alone. Off needs the camera off and HOLD driven high: the chip runs on what HOLD gives it, which on some boards reads it without waking the SoC. Read only that way.</span>
   </div>
   <div class="setting">
     <span class="name">HOLD</span>
