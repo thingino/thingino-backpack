@@ -33,9 +33,9 @@ pub enum Line {
     Hold,
 }
 
-/// Each line's name, as the API and NVS have it, and its default. The boot pin sinks against
-/// the SoC's own driver and VCC feeds the chip, so both are at full strength; the rest have
-/// the chip's own default.
+/// Each line's name, as the API and NVS have it, and its default. The boot pin and the clip's
+/// CS work against the SoC's own drivers and VCC feeds the chip, so those are at full
+/// strength; the rest have the ESP32's own default.
 const LINES: [(&str, u8); COUNT] = [
     ("power", 2),
     ("boot", MAX),
@@ -43,7 +43,7 @@ const LINES: [(&str, u8); COUNT] = [
     ("tx1", 2),
     ("tx2", 2),
     ("tx3", 2),
-    ("cs", 2),
+    ("cs", MAX),
     ("clk", 2),
     ("mosi", 2),
     ("vcc", MAX),
